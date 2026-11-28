@@ -313,9 +313,6 @@ static char boot_name[BOOT_MAX][11];
 static unsigned boot_clu[BOOT_MAX];
 static unsigned boot_size[BOOT_MAX];
 static int boot_n;
-#define AUTOBUF_SIZE 1280
-static unsigned char autobuf[AUTOBUF_SIZE];
-static unsigned char loadbuf[AUTOBUF_SIZE];
 static int sd_mounted = 0;
 
 static unsigned rd16(const unsigned char *p)
@@ -504,27 +501,6 @@ static unsigned fat_scan_root(void)
         c = fat_next(c);
     }
     return found;
-}
-static int fat_load_buf(unsigned first_cluster, unsigned size,
-                        unsigned char *buf, unsigned bufsize)
-{
-    unsigned want = size < (bufsize - 1) ? size : (bufsize - 1);
-    unsigned loaded = 0;
-    unsigned c = first_cluster;
-    int guard = 0;
-    while (c >= 2 && c < 0x0FFFFFF8u && loaded < want && guard++ < 10000) {
-        unsigned s;
-        for (s = 0; s < fat_spc && loaded < want; s++) {
-            unsigned take, i;
-            if (sd_read_block(cluster_lba(c) + s, blk) != 0) return -1;
-            take = want - loaded < 512 ? want - loaded : 512;
-            for (i = 0; i < take; i++) buf[loaded + i] = blk[i];
-            loaded += take;
-        }
-        c = fat_next(c);
-    }
-    buf[loaded] = 0;
-    return (int)loaded;
 }
 // Find a file in the root directory by its 11-char 8.3 name.
 // Returns the first cluster (0 = not found) and sets *size_out.
@@ -915,14 +891,111 @@ static void print_val(val v)
     puts_("#<?>");
 }
 
-// ---------- reader ----------
+// ---------- streaming file reader (PROG42) ----------
+// The parser reads through rp as always, but rp can now be backed
+// by an SD file stream: a sliding window over the file's cluster
+// chain, topped up by rs_refill() whenever the parser gets near
+// the end of the valid bytes.  This removes the old whole-file
+// buffer cap (1,279 bytes) from (load) and the boot scripts; the
+// only remaining limit is that RD_WIN-1 bytes around the parse
+// point stay resident, which any single token stream satisfies
+// in practice because refill runs per character in the loops.
+// Two streams exist so AUTOEXEC (boot stream) can call (load)
+// (load stream) without clobbering its own remaining text; the
+// parser state (rp, rs_cur) is saved/restored around a switch.
+#define RD_WIN 1280
+#define RD_MARGIN 32
+struct rstream {
+    unsigned char win[RD_WIN];
+    unsigned char sblk[512];
+    unsigned cluster; // cluster of the next sector to read
+    unsigned sector;  // next sector index within the cluster
+    unsigned left;    // file bytes not yet read into sblk
+    unsigned spos;    // consumed bytes in sblk
+    unsigned slen;    // valid bytes in sblk
+    const char *end;  // end of valid data in win
+    int eof;
+    int err;
+};
+static struct rstream rs_boot, rs_load;
+static struct rstream *rs_cur = 0;
 static const char *rp;
+static void rs_refill(void)
+{
+    struct rstream *s = rs_cur;
+    unsigned keep, i, space;
+    if (!s || s->eof) return;
+    keep = (unsigned)(s->end - rp);
+    for (i = 0; i < keep; i++) s->win[i] = (unsigned char)rp[i];
+    space = RD_WIN - 1 - keep;
+    while (space > 0) {
+        if (s->spos >= s->slen) {
+            if (s->left == 0) break;
+            if (s->sector >= fat_spc) {
+                s->cluster = fat_next(s->cluster);
+                s->sector = 0;
+                if (s->cluster < 2 || s->cluster >= 0x0FFFFFF8u) {
+                    s->left = 0;
+                    break;
+                }
+            }
+            if (sd_read_block(cluster_lba(s->cluster) + s->sector,
+                              s->sblk) != 0) {
+                s->err = 1;
+                s->left = 0;
+                break;
+            }
+            s->sector++;
+            s->slen = s->left < 512 ? s->left : 512;
+            s->spos = 0;
+        }
+        {
+            unsigned n = s->slen - s->spos;
+            if (n > space) n = space;
+            for (i = 0; i < n; i++) s->win[keep + i] = s->sblk[s->spos + i];
+            s->spos += n;
+            s->left -= n;
+            keep += n;
+            space -= n;
+        }
+    }
+    s->win[keep] = 0;
+    s->end = (const char *)s->win + keep;
+    rp = (const char *)s->win;
+    if (s->left == 0 && s->spos >= s->slen) s->eof = 1;
+}
+// Parser hook: after this call, either at least RD_MARGIN bytes
+// are valid from rp, or the stream is at EOF (sentinel NUL).
+static void rs_fill_check(void)
+{
+    if (rs_cur && !rs_cur->eof && rp + RD_MARGIN >= rs_cur->end)
+        rs_refill();
+}
+static void rs_open(struct rstream *s, unsigned cluster, unsigned size)
+{
+    s->cluster = cluster;
+    s->sector = 0;
+    s->left = size;
+    s->spos = 0;
+    s->slen = 0;
+    s->eof = 0;
+    s->err = 0;
+    s->win[0] = 0;
+    s->end = (const char *)s->win;
+}
+
+// ---------- reader ----------
 static void skip_ws(void)
 {
     for (;;) {
-        char c = *rp;
+        char c;
+        rs_fill_check();
+        c = *rp;
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { rp++; continue; }
-        if (c == ';') { while (*rp && *rp != '\n') rp++; continue; }
+        if (c == ';') {
+            while (*rp && *rp != '\n') { rp++; rs_fill_check(); }
+            continue;
+        }
         return;
     }
 }
@@ -978,7 +1051,11 @@ static val parse_val(void)
     if ((c >= '0' && c <= '9') || (c == '-' && rp[1] >= '0' && rp[1] <= '9')) {
         int neg = 0, n = 0;
         if (c == '-') { neg = 1; rp++; }
-        while (*rp >= '0' && *rp <= '9') { n = n * 10 + (*rp - '0'); rp++; }
+        while (*rp >= '0' && *rp <= '9') {
+            n = n * 10 + (*rp - '0');
+            rp++;
+            rs_fill_check();
+        }
         return mk_int(neg ? -n : n);
     }
     {
@@ -987,6 +1064,7 @@ static val parse_val(void)
         while (!is_delim(*rp)) {
             if (i < 15) tok[i++] = *rp;
             rp++;
+            rs_fill_check();
         }
         tok[i] = 0;
         if (i == 0) { error_("bad token"); return NIL; }
@@ -1085,6 +1163,7 @@ static val eval_list(val exprs, val env)
 #define PRIM_DIR 33
 #define PRIM_DELETE_FILE 34
 #define PRIM_DUMP 35
+#define PRIM_NAME83 36
 static val prim_load(const char *name);
 static val prim_dir(void);
 static int file_delete(const char *name);
@@ -1260,6 +1339,30 @@ static val apply_prim(int idx, val args)
         return file_delete(sym_name(a)) == 0 ? sym_t : NIL;
     case PRIM_DUMP:
         return mk_int(heap_dump_uart());
+    case PRIM_NAME83: {
+        // (name83 'SYS.LSP) -> (83 89 83 32 32 32 32 76 83 80):
+        // the padded 11-byte FAT name as a list of byte values,
+        // the form the Lisp-side SD driver (dscan & friends)
+        // works with.  Lets Lisp code take file names as symbols.
+        char n83[12];
+        val r = NIL;
+        int hslot, i;
+        a = is_cons(args) ? car(args) : NIL;
+        if (!is_sym(a)) { error_("name83: need a file name symbol"); return NIL; }
+        if (world_name83(sym_name(a), n83) != 0) {
+            error_("name83: bad name");
+            return NIL;
+        }
+        hslot = nroots;
+        push_root(NIL);
+        for (i = 10; i >= 0; i--) {
+            r = cons(mk_int((unsigned char)n83[i]), r);
+            roots[hslot] = r;
+            if (lisp_err) break;
+        }
+        nroots = hslot;
+        return r;
+    }
     case PRIM_MAKE_BYTES: {
         int n, fill = 0;
         if (!is_cons(args)) { error_("bad args"); return NIL; }
@@ -1904,17 +2007,19 @@ static int world_restore(const char *name)
 
 // ---------- (load NAME): evaluate a file from the SD root ----------
 // The name is a symbol such as LIB.LSP (case-insensitive, 8.3). The
-// file is read into loadbuf (separate from autobuf, so AUTOEXEC may
-// itself call load), parsed and evaluated form by form in the global
-// environment, and the last value is returned. A load already in
-// progress rejects nested loads, because loadbuf would be clobbered.
+// file is streamed through the load stream's sliding window (see
+// the reader section), parsed and evaluated form by form in the
+// global environment, and the last value is returned; there is no
+// file-size cap. A load already in progress rejects nested loads,
+// because the load stream would be clobbered.
 static int load_active = 0;
 static val prim_load(const char *name)
 {
     char n83[12];
     unsigned cluster, size;
-    int n, i, dot = -1, ni = 0;
+    int i, dot = -1, ni = 0;
     const char *saved_rp;
+    struct rstream *saved_rs;
     val last = NIL;
     for (i = 0; i < 11; i++) n83[i] = ' ';
     n83[11] = 0;
@@ -1940,11 +2045,14 @@ static val prim_load(const char *name)
     if (load_active) { error_("load: nested load not supported"); return NIL; }
     cluster = fat_find(n83, &size);
     if (!cluster) { error_("load: file not found"); return NIL; }
-    n = fat_load_buf(cluster, size, loadbuf, AUTOBUF_SIZE);
-    if (n <= 0) { error_("load: read failed"); return NIL; }
+    if (size == 0) { error_("load: read failed"); return NIL; }
     load_active = 1;
     saved_rp = rp;
-    rp = (const char *)loadbuf;
+    saved_rs = rs_cur;
+    rs_open(&rs_load, cluster, size);
+    rs_cur = &rs_load;
+    rp = (const char *)rs_load.win;
+    rs_refill();
     for (;;) {
         val e, r;
         skip_ws();
@@ -1955,7 +2063,9 @@ static val prim_load(const char *name)
         if (lisp_err) break;
         last = r;
     }
+    if (rs_load.err && !lisp_err) error_("load: read failed");
     rp = saved_rp;
+    rs_cur = saved_rs;
     load_active = 0;
     return lisp_err ? NIL : last;
 }
@@ -1965,10 +2075,18 @@ static val prim_load(const char *name)
 // evaluate each top-level form in order, printing values).
 static void run_boot_lsp(unsigned clu, unsigned size)
 {
-    int n;
-    n = fat_load_buf(clu, size, autobuf, AUTOBUF_SIZE);
-    if (n <= 0) { puts_("boot: load failed\n"); return; }
-    rp = (const char *)autobuf;
+    const char *saved_rp = rp;
+    struct rstream *saved_rs = rs_cur;
+    rs_open(&rs_boot, clu, size);
+    rs_cur = &rs_boot;
+    rp = (const char *)rs_boot.win;
+    rs_refill();
+    if (size == 0 || rs_boot.err) {
+        puts_("boot: load failed\n");
+        rp = saved_rp;
+        rs_cur = saved_rs;
+        return;
+    }
     for (;;) {
         val e, r;
         skip_ws();
@@ -1983,6 +2101,8 @@ static void run_boot_lsp(unsigned clu, unsigned size)
         putc_('\n');
         gc();
     }
+    rp = saved_rp;
+    rs_cur = saved_rs;
     lisp_err = 0;
     puts_("AUTOEXEC done\n");
 }
@@ -2002,10 +2122,19 @@ static val env_lookup(val sym)
 // Evaluate a .LSP file without printing values (CONFIG.LSP / SYS.LSP).
 static void run_silent_lsp(unsigned clu, unsigned size, const char *tag)
 {
-    int n;
-    n = fat_load_buf(clu, size, autobuf, AUTOBUF_SIZE);
-    if (n <= 0) { puts_(tag); puts_(": load failed\n"); return; }
-    rp = (const char *)autobuf;
+    const char *saved_rp = rp;
+    struct rstream *saved_rs = rs_cur;
+    rs_open(&rs_boot, clu, size);
+    rs_cur = &rs_boot;
+    rp = (const char *)rs_boot.win;
+    rs_refill();
+    if (size == 0 || rs_boot.err) {
+        puts_(tag);
+        puts_(": load failed\n");
+        rp = saved_rp;
+        rs_cur = saved_rs;
+        return;
+    }
     for (;;) {
         val e;
         skip_ws();
@@ -2017,6 +2146,8 @@ static void run_silent_lsp(unsigned clu, unsigned size, const char *tag)
         if (lisp_err) { puts_(tag); puts_(": eval error\n"); break; }
         gc();
     }
+    rp = saved_rp;
+    rs_cur = saved_rs;
     lisp_err = 0;
 }
 
@@ -2170,7 +2301,7 @@ static const char *prim_names[] = {
     "make-bytes", "bytes-ref", "bytes-set!", "bytes-length", "bytes?",
     "peek", "poke", "spi-cs", "spi-fast", "spi-byte", "ash",
     "logand", "logior", "keys", "enc", "restore", "dir", "delete-file",
-    "dump", 0
+    "dump", "name83", 0
 };
 
 int main(void)

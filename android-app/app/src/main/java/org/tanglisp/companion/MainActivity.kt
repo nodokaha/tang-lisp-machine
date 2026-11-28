@@ -42,6 +42,9 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         private const val MAX_CONSOLE_CHARS = 32_000
         private const val REQ_PICK_FILE = 4101
         private const val REQ_PICK_FLASH = 4102
+        private const val REQ_PICK_TEXT = 4103
+        private const val TEXT_CHUNK_BYTES = 1
+        private const val TEXT_CHUNK_MS = 3L
         private const val MAX_SEND_BYTES = 65_536
         private const val MAX_FLASH_BYTES = 8 * 1024 * 1024
     }
@@ -75,6 +78,31 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     // driver's STORE-READY line, stream the payload in paced
     // chunks, then wait for the result prompt.
     private enum class SendFlow { IDLE, LOAD_DRIVER, WAIT_READY, STREAM, WAIT_DONE }
+
+    // ---- text send: stream a text file as console input, one line
+    // per REPL prompt ("> " starts a form, "... " continues it).
+    // This is the bootstrap path: on a card with no SDW driver yet,
+    // SDWALL.LSP (SDW1..6 rendered for typing) goes in this way and
+    // defines (recv-file) in RAM; Send file can then persist files.
+    private enum class TextFlow { IDLE, SENDING }
+
+    @Volatile private var textState = TextFlow.IDLE
+    private var textLines: List<String>? = null
+    private var textIndex = 0
+    private var textName = ""
+    private val textRx = StringBuilder()
+    private var textTimeout: Runnable? = null
+    // Within-line pacing: the board echoes every received char with
+    // a blocking putc_, so its RX service rate is about one byte
+    // per frame time, and the UART holding register holds exactly
+    // one byte. Any burst at full baud rate can overrun it — a
+    // single lost ')' leaves the REPL waiting for the rest of the
+    // form forever (every later line is swallowed as a "... "
+    // continuation). v0.7.1's 16-byte chunks still burst at full
+    // speed within the chunk; the only safe unit is one byte at a
+    // time, a few ms apart (the board then has ~30x margin).
+    private var textSendingLine = false
+    private var textCharIdx = 0
 
     // ---- config flash burn (JTAG, see FlashWriter.kt) ----
     private var flasher: Gw5aFlasher? = null
@@ -138,12 +166,34 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
             if (port != null) disconnect() else findAndConnect()
         }
         findViewById<Button>(R.id.worldButton).setOnClickListener {
-            if (port != null) startWorldFetch()
-            else startActivity(Intent(this, WorldActivity::class.java))
+            if (port == null) {
+                startActivity(Intent(this, WorldActivity::class.java))
+            } else if (sendState != SendFlow.IDLE || textState != TextFlow.IDLE) {
+                setStatus("A transfer is running")
+            } else {
+                startWorldFetch()
+            }
         }
         findViewById<Button>(R.id.sendFileButton).setOnClickListener {
             if (port == null) {
                 setStatus("Not connected")
+            } else if (sendState != SendFlow.IDLE) {
+                setStatus("A file send is already running")
+            } else if (textState != TextFlow.IDLE) {
+                setStatus("A text send is already running")
+            } else {
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(pick, REQ_PICK_FILE)
+            }
+        }
+        findViewById<Button>(R.id.sendTextButton).setOnClickListener {
+            if (port == null) {
+                setStatus("Not connected")
+            } else if (textState != TextFlow.IDLE) {
+                setStatus("A text send is already running")
             } else if (sendState != SendFlow.IDLE) {
                 setStatus("A file send is already running")
             } else {
@@ -151,7 +201,7 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
                 }
-                startActivityForResult(pick, REQ_PICK_FILE)
+                startActivityForResult(pick, REQ_PICK_TEXT)
             }
         }
         flashProgress = findViewById(R.id.flashProgress)
@@ -162,7 +212,9 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
                 setStatus("Cancelling flash...")
                 return@setOnClickListener
             }
-            if (captureState != Capture.IDLE || sendState != SendFlow.IDLE) {
+            if (captureState != Capture.IDLE || sendState != SendFlow.IDLE ||
+                textState != TextFlow.IDLE
+            ) {
                 setStatus("Another transfer is running")
                 return@setOnClickListener
             }
@@ -224,7 +276,9 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
-        if (requestCode != REQ_PICK_FILE && requestCode != REQ_PICK_FLASH) return
+        if (requestCode != REQ_PICK_FILE && requestCode != REQ_PICK_FLASH &&
+            requestCode != REQ_PICK_TEXT
+        ) return
         val uri = data?.data ?: return
         val name = queryDisplayName(uri) ?: "FILE.BIN"
         val bytes = try {
@@ -236,10 +290,10 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
             setStatus("Could not read the picked file")
             return
         }
-        if (requestCode == REQ_PICK_FILE) {
-            startFileSend(name, bytes)
-        } else {
-            confirmFlash(name, bytes)
+        when (requestCode) {
+            REQ_PICK_FILE -> startFileSend(name, bytes)
+            REQ_PICK_TEXT -> startTextSend(name, bytes)
+            else -> confirmFlash(name, bytes)
         }
     }
 
@@ -449,6 +503,9 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     private fun disconnect() {
         sendState = SendFlow.IDLE
         sendTimeout?.let { uiHandler.removeCallbacks(it) }
+        textState = TextFlow.IDLE
+        textSendingLine = false
+        textTimeout?.let { uiHandler.removeCallbacks(it) }
         ioManager?.stop()
         ioManager = null
         try { port?.close() } catch (_: IOException) {}
@@ -464,6 +521,7 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
             val text = String(data, Charsets.UTF_8)
             runOnUiThread { appendConsole(text) }
             if (sendState != SendFlow.IDLE) scanSendFlow(text)
+            if (textState != TextFlow.IDLE) scanTextFlow(text)
         } else {
             handleCaptureData(data)
         }
@@ -608,9 +666,6 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         sendState = SendFlow.LOAD_DRIVER
         val shown = sendName83.map { it.toChar() }.joinToString("")
         appendConsole("\n[sending $displayName (${bytes.size} bytes) as $shown...]\n")
-        if (bytes.size > 1279) {
-            appendConsole("[note: over 1279 bytes - stored as data; the board cannot (load) it]\n")
-        }
         writeBytes("(load SDW1.LSP)\n".toByteArray())
         armSendTimeout(20_000)
     }
@@ -637,15 +692,24 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         override fun run() {
             if (sendState != SendFlow.STREAM) return
             val payload = sendPayload ?: return
-            val end = minOf(sendOffset + 256, payload.size)
+            // Small, widely spaced chunks: the receiving side is an
+            // interpreted per-byte loop behind a 1-byte UART holding
+            // register, and a GC pause on the board eats full-speed
+            // bytes. This pacing keeps small files safe; large ones
+            // remain best-effort (the world-save path is the robust
+            // route for big payloads).
+            val end = minOf(sendOffset + 32, payload.size)
             writeBytes(payload.copyOfRange(sendOffset, end))
             sendOffset = end
             if (sendOffset < payload.size) {
-                uiHandler.postDelayed(this, 25)
+                uiHandler.postDelayed(this, 40)
             } else {
                 sendState = SendFlow.WAIT_DONE
-                rxScan.setLength(0)
                 armSendTimeout(30_000)
+                // The result prompt may already sit in rxScan (the
+                // board can answer before this runnable runs); do
+                // not clear the buffer here, re-check it as-is.
+                scanSendFlow("")
             }
         }
     }
@@ -690,6 +754,111 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         }
     }
 
+    // ---- text send (REPL input stream; the bootstrap path) ----
+
+    private fun startTextSend(displayName: String, bytes: ByteArray) {
+        if (port == null) {
+            setStatus("Not connected")
+            return
+        }
+        if (captureState != Capture.IDLE) {
+            setStatus("World fetch is running")
+            return
+        }
+        val lines = String(bytes, Charsets.UTF_8)
+            .split('\n')
+            .map { it.trimEnd('\r') }
+            .filter { it.isNotEmpty() }
+        if (lines.isEmpty()) {
+            setStatus("Text file is empty")
+            return
+        }
+        textLines = lines
+        textName = displayName
+        textIndex = 0
+        textSendingLine = false
+        textCharIdx = 0
+        textRx.setLength(0)
+        textState = TextFlow.SENDING
+        appendConsole("\n[sending text $displayName: ${lines.size} lines...]\n")
+        setStatus("Text: 0/${lines.size} lines ($displayName)")
+        // A sacrificial newline: the board answers with a fresh
+        // prompt, which starts the prompt-driven pump below. The
+        // board must be sitting at the REPL prompt (not the boot
+        // menu) for this to land as definitions.
+        writeBytes("\n".toByteArray())
+        armTextTimeout(30_000)
+    }
+
+    private fun armTextTimeout(ms: Long) {
+        textTimeout?.let { uiHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (textState != TextFlow.IDLE) failText("Text send timed out")
+        }
+        textTimeout = r
+        uiHandler.postDelayed(r, ms)
+    }
+
+    private fun failText(msg: String) {
+        textState = TextFlow.IDLE
+        textSendingLine = false
+        textTimeout?.let { uiHandler.removeCallbacks(it) }
+        runOnUiThread {
+            appendConsole("[$msg]\n")
+            setStatus(msg)
+        }
+    }
+
+    // Writes the current line in small paced chunks (see the note
+    // at textSendingLine), then hands control back to scanTextFlow
+    // to wait for the prompt that follows the line.
+    private val textPump = object : Runnable {
+        override fun run() {
+            if (textState != TextFlow.SENDING || !textSendingLine) return
+            val lines = textLines ?: return
+            val line = lines[textIndex]
+            val end = minOf(textCharIdx + TEXT_CHUNK_BYTES, line.length)
+            writeBytes(line.substring(textCharIdx, end).toByteArray())
+            textCharIdx = end
+            if (textCharIdx < line.length) {
+                uiHandler.postDelayed(this, TEXT_CHUNK_MS)
+            } else {
+                writeBytes("\n".toByteArray())
+                textSendingLine = false
+                textIndex++
+                val n = textIndex
+                val total = lines.size
+                val nm = textName
+                runOnUiThread { setStatus("Text: $n/$total lines ($nm)") }
+                armTextTimeout(30_000)
+            }
+        }
+    }
+
+    private fun scanTextFlow(text: String) {
+        textRx.append(text)
+        if (textRx.length > 512) textRx.delete(0, textRx.length - 512)
+        if (textState != TextFlow.SENDING) return
+        if (textSendingLine) return
+        // A prompt means the board has consumed everything sent so
+        // far: "> " at a form boundary, "... " inside a form.
+        if (!textRx.contains("> ") && !textRx.contains("... ")) return
+        textRx.setLength(0)
+        val lines = textLines ?: return
+        if (textIndex < lines.size) {
+            textSendingLine = true
+            textCharIdx = 0
+            uiHandler.post(textPump)
+        } else {
+            textState = TextFlow.IDLE
+            textTimeout?.let { uiHandler.removeCallbacks(it) }
+            runOnUiThread {
+                appendConsole("[text sent: $textName, ${lines.size} lines]\n")
+                setStatus("Text sent: $textName (${lines.size} lines)")
+            }
+        }
+    }
+
     override fun onRunError(e: Exception) {
         runOnUiThread {
             appendConsole("\n[serial error: ${e.message}]\n")
@@ -701,8 +870,41 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     private fun sendInput() {
         val text = inputField.text.toString()
         if (text.isEmpty()) return
-        if (writeBytes((text + "\n").toByteArray())) {
-            inputField.text.clear()
+        if (port == null) {
+            setStatus("Not connected")
+            return
+        }
+        // Paced like Send text: a full-speed burst from the input
+        // box loses bytes the same way (a dropped char inside
+        // "delete-file" reads as an unbound variable).
+        writePaced((text + "\n").toByteArray())
+        inputField.text.clear()
+    }
+
+    // One-byte-at-a-time queue for hand-typed commands (same
+    // spacing as the Send text pump).
+    private val pacedQueue = ArrayDeque<Byte>()
+    private var pacerRunning = false
+
+    private val sendPacer = object : Runnable {
+        override fun run() {
+            val b = synchronized(pacedQueue) {
+                if (pacedQueue.isEmpty()) null else pacedQueue.removeFirst()
+            }
+            if (b == null) {
+                pacerRunning = false
+                return
+            }
+            writeBytes(byteArrayOf(b))
+            uiHandler.postDelayed(this, TEXT_CHUNK_MS)
+        }
+    }
+
+    private fun writePaced(data: ByteArray) {
+        synchronized(pacedQueue) { data.forEach { pacedQueue.addLast(it) } }
+        if (!pacerRunning) {
+            pacerRunning = true
+            uiHandler.post(sendPacer)
         }
     }
 

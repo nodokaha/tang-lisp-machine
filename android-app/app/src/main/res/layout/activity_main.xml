@@ -77,6 +77,25 @@
             android:text="Flash" />
     </LinearLayout>
 
+    <!-- Text send: streams a text file as console input, one line
+         per REPL prompt. Its own full-width row so the three-way
+         action split above stays readable. -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="8dp">
+
+        <Button
+            android:id="@+id/sendTextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:backgroundTint="@color/key_bg"
+            android:textColor="@color/text_cream"
+            android:text="Send text" />
+    </LinearLayout>
+
     <!-- Flash progress: only visible while a burn runs. -->
     <ProgressBar
         android:id="@+id/flashProgress"

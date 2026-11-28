@@ -75,6 +75,10 @@ fat_set(11, 0x0FFFFFFF)   # CONFIG.LSP
 fat_set(12, 0x0FFFFFFF)   # SYS.LSP
 for c in (13, 14, 15, 16, 17, 18):
     fat_set(c, 0x0FFFFFFF)
+fat_set(19, 0x0FFFFFFF)   # PRATT.LSP (PROG42 streaming test)
+fat_set(20, 21)           # BIG.LSP chain: 20 -> 21 -> 22
+fat_set(21, 22)
+fat_set(22, 0x0FFFFFFF)
 for f in range(NFATS):
     for s in range(fatsz):
         put_sec(fat_begin + f*fatsz + s, fat[s*SECTOR:(s+1)*SECTOR])
@@ -127,6 +131,28 @@ for ci, nm in ((13, "SDW1.LSP"), (14, "SDW2.LSP"), (15, "SDW3.LSP"),
     for s in range(SPC):
         put_sec(clus_lba(ci) + s, buf[s*SECTOR:(s+1)*SECTOR])
 
+# ---- PRATT.LSP (cluster 19) / BIG.LSP (clusters 20-22) ----
+# PROG42 streaming-load tests: PRATT.LSP (1,970 B) exceeds the old
+# 1,279 B whole-file cap; BIG.LSP (~5 KB, checker + a 2,600-char
+# comment + certs + checks) spans three clusters and many window
+# refills, including refills inside the comment-skip loop.
+pratt = pathlib.Path("../pratt.lsp").read_bytes()
+buf = bytearray(SPC * SECTOR)
+buf[:len(pratt)] = pratt
+for s in range(SPC):
+    put_sec(clus_lba(19) + s, buf[s*SECTOR:(s+1)*SECTOR])
+biglsp = pratt + b";" + b"x" * 2600 + b"\r\n"
+biglsp += b"(define cert97 (quote (97 5 ((2 5 (2)) (3 1 (3 2 ((2 1 (2)))))))))\r\n"
+biglsp += b"(define cert257 (quote (257 3 ((2 8 (2))))))\r\n"
+biglsp += b"(print (pratt? cert97))\r\n(print (pratt? cert257))\r\n"
+biglsp += b"(define BIGVAL 4242)\r\n"
+for ci in range(3):
+    chunk = biglsp[ci*2048:(ci+1)*2048]
+    buf = bytearray(SPC * SECTOR)
+    buf[:len(chunk)] = chunk
+    for s in range(SPC):
+        put_sec(clus_lba(20 + ci) + s, buf[s*SECTOR:(s+1)*SECTOR])
+
 # ---- root directory (cluster 2) ----
 def entry(name11, attr, cluster, size, first=None):
     e = bytearray(32)
@@ -159,6 +185,8 @@ root[320:352] = entry(b"SDW3    LSP", 0x20, 15, len(sdw["SDW3.LSP"]))
 root[352:384] = entry(b"SDW4    LSP", 0x20, 16, len(sdw["SDW4.LSP"]))
 root[384:416] = entry(b"SDW5    LSP", 0x20, 17, len(sdw["SDW5.LSP"]))
 root[416:448] = entry(b"SDW6    LSP", 0x20, 18, len(sdw["SDW6.LSP"]))
+root[448:480] = entry(b"PRATT   LSP", 0x20, 19, len(pratt))
+root[480:512] = entry(b"BIG     LSP", 0x20, 20, len(biglsp))
 # rest zeros = end marker
 for s in range(SPC):
     put_sec(clus_lba(2) + s, root[s*SECTOR:(s+1)*SECTOR])

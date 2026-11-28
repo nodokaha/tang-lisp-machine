@@ -11,12 +11,17 @@
 未決定だったが、2026-11-27 の計測（Z コンビネータ経由では呼び出し
 1回あたり AP／RTN が4回になる）を受けて清涼が「入れて測り直す」
 と決めたため実装した。再帰は letrec（DUM／RAP）でも Y コンビネータ
-でも書ける（比較のため両方のテストを残す）。TAP は未決定のため
-入れていない。RTN は末尾位置でも D を経由する（＝末尾再帰は今は
-最適化されない）。
+でも書ける（比較のため両方のテストを残す）。TAP は 2026-11-27 午後に
+計測のために実装した（未決定事項の判断材料。TAP_ENABLED=False で
+旧来の AP／RTN 経由の動作に戻せる）。末尾位置の適用は TAP で D を
+経由せず、末尾位置の if は SELT（JOIN を積まない分岐）で受ける。
 
 使い方: python3 secd_sim.py
 """
+
+# TAP を使うか。False にすると末尾位置でも AP／SEL／JOIN の旧来形
+# になり、TAP の効果だけを差し引いて測れる。
+TAP_ENABLED = True
 
 # ---------------------------------------------------------------- 値
 # 値は Python のまま: int, bool, None(=nil), list(cons セルの代わり),
@@ -53,8 +58,15 @@ def lookup(name, env):
     raise NameError(f"unbound variable: {name}")
 
 
-def compile_expr(expr, env, code):
-    """expr をコンパイルし、code の前に置いた命令列を返す。"""
+def compile_expr(expr, env, code, tail=False):
+    """expr をコンパイルし、code の前に置いた命令列を返す。
+
+    tail=True は「この式の値がそのまま呼び出し元の戻り値になる」
+    末尾位置。TAP_ENABLED のときだけ有効で、適用は TAP、if は
+    SELT（JOIN なし）になる。引数や条件など末尾でない部分は
+    tail=False でコンパイルする。
+    """
+    tail = tail and TAP_ENABLED
     if isinstance(expr, int) and not isinstance(expr, bool):
         return [('LDC', expr)] + code
     if isinstance(expr, str):
@@ -66,19 +78,27 @@ def compile_expr(expr, env, code):
         return [('LDC', expr[1])] + code
     if head == 'if':
         _, c, t, e = expr
+        if tail:
+            # 分岐の先はそのまま外の継続（code＝RTN へ直行）なので、
+            # JOIN を積む必要がない。SELT は D に何も積まない。
+            ct = compile_expr(t, env, code, tail=True)
+            cf = compile_expr(e, env, code, tail=True)
+            return compile_expr(c, env, [('SELT', ct, cf)])
         ct = compile_expr(t, env, [('JOIN',)])
         cf = compile_expr(e, env, [('JOIN',)])
         return compile_expr(c, env, [('SEL', ct, cf)] + code)
     if head == 'lambda':
         _, params, body = expr
-        body_code = compile_expr(body, [params] + env, [('RTN',)])
+        body_code = compile_expr(body, [params] + env, [('RTN',)],
+                                 tail=True)
         return [('LDF', body_code)] + code
     if head == 'let':
         _, bindings, body = expr
         names = [b[0] for b in bindings]
         vals = [b[1] for b in bindings]
         # ((lambda names body) v...) へ desugar
-        return compile_expr([[ 'lambda', names, body ]] + vals, env, code)
+        return compile_expr([[ 'lambda', names, body ]] + vals, env, code,
+                            tail=tail)
     if head == 'letrec':
         _, bindings, body = expr
         names = [b[0] for b in bindings]
@@ -88,10 +108,10 @@ def compile_expr(expr, env, code):
         # する（実行時には DUM が置いた空フレームがその位置に来て、
         # RAP が中身を束縛値の列で埋める）。
         rec_env = [names] + env
-        body_code = compile_expr(body, rec_env, [('RTN',)])
-        # 実行順は DUM; 引数リスト構築; LDF 本体; RAP（RAP は AP と
-        # 同じく「上がクロージャ、下が引数リスト」の並びで受ける）。
-        c = [('RAP',)] + code
+        body_code = compile_expr(body, rec_env, [('RTN',)], tail=True)
+        # 末尾位置の letrec は RAP ではなく TRAP（D を積まない RAP）。
+        # 本体ラムダの RTN がそのまま呼び出し元の D へ戻る。
+        c = [(('TRAP' if tail else 'RAP'),)] + code
         c = [('LDF', body_code)] + c
         # 引数リストの構築は通常の適用と同じ向き（前に足していく
         # ので、実行順は逆向きになり、リストは名前の順に並ぶ）。
@@ -115,9 +135,10 @@ def compile_expr(expr, env, code):
     if isinstance(fn, str) and fn in PRIMS and len(args) in (1, 2):
         # プリミティブは専用命令へ（引数は左から順に積む）
         return _prim_compile(fn, args, env, code)
-    # 実行順は: LDC NIL; a_n; CONS; …; a_1; CONS; fn; AP。
+    # 実行順は: LDC NIL; a_n; CONS; …; a_1; CONS; fn; AP/TAP。
     # compile_expr は前に足すので、末尾から組み立てる。
-    c = compile_expr(fn, env, [('AP',)] + code)
+    # 末尾位置なら TAP（D を積まない）で、呼び出し元の D へ直接戻る。
+    c = compile_expr(fn, env, [(('TAP' if tail else 'AP'),)] + code)
     for a in args:
         c = compile_expr(a, env, [('CONS',)] + c)
     return [('LDC', NIL)] + c
@@ -141,6 +162,8 @@ class SECD:
         self.d = []       # ダンプ：(s, e, c) の退避列
         self.counts = {}  # 命令ごとの遷移回数
         self.ld_hops = []  # LD のフレーム段数 i の記録
+        self.max_d = 0     # D（ダンプ）の最大深さ。末尾再帰で
+        # 伸びるかどうかが TAP の効果の見分けになる。
 
     def step(self):
         instr = self.c.pop(0)
@@ -190,6 +213,37 @@ class SECD:
                 args = args[1]
             self.e = [frame] + env
             self.c = list(code)
+        elif op == 'TAP':
+            # 末尾適用：AP と同じくクロージャと引数リストを取るが、
+            # D に何も積まず、現在の S／E／C を捨てて差し替える。
+            # 呼び出し元のフレームはもう要らないので、被呼び出し側の
+            # RTN がそのまま呼び出し元の D へ戻る。D の深さが
+            # 末尾再帰で伸びないのが要点。
+            closure = self.s.pop(0)
+            args = self.s.pop(0)
+            code, env = closure[1], closure[2]
+            self.s = []
+            frame = []
+            while isinstance(args, list):
+                frame.append(args[0])
+                args = args[1]
+            self.e = [frame] + env
+            self.c = list(code)
+        elif op == 'TRAP':
+            # 末尾位置の letrec 用 RAP：RAP と同じく DUM の空フレーム
+            # の中身を束縛値で置き換えるが、D に積まない。
+            closure = self.s.pop(0)
+            args = self.s.pop(0)
+            code, env = closure[1], closure[2]
+            frame = []
+            while isinstance(args, list):
+                frame.append(args[0])
+                args = args[1]
+            dummy = env[0]
+            dummy[:] = frame
+            self.s = []
+            self.e = env
+            self.c = list(code)
         elif op == 'RTN':
             result = self.s.pop(0)
             s, e, c = self.d.pop()
@@ -201,6 +255,12 @@ class SECD:
             # 分岐の計算結果は S に残らなければならない）。
             # D には AP/RTN 用の三つ組と区別できる印をつけて積む。
             self.d.append(('join', self.c))
+            self.c = list(instr[1] if is_true(cond) else instr[2])
+        elif op == 'SELT':
+            # 末尾位置の分岐：分岐先のコードが外の継続（RTN）を
+            # すでに含んでいるので、JOIN 用の退避を積まない。
+            # 分岐先の RTN がそのまま呼び出し元の D へ戻る。
+            cond = self.s.pop(0)
             self.c = list(instr[1] if is_true(cond) else instr[2])
         elif op == 'JOIN':
             _, c = self.d.pop()
@@ -223,6 +283,7 @@ class SECD:
             return False
         else:
             raise ValueError(f"unknown instruction: {instr!r}")
+        self.max_d = max(self.max_d, len(self.d))
         return True
 
     def run(self, limit=100000):
@@ -245,6 +306,7 @@ class SECD:
             lines.append(
                 f"  LD: {len(self.ld_hops)}回, フレーム辿り合計 {hops}ホップ, "
                 f"最大 {max(self.ld_hops)}段")
+        lines.append(f"  D 最大深さ: {self.max_d}")
         return "\n".join(lines)
 
 
@@ -318,7 +380,34 @@ TESTS = [
        ['odd?', ['lambda', ['n'],
                  ['if', ['=', 'n', 0], 0, ['even?', ['-', 'n', 1]]]]]],
       ['even?', 10]], 1),
+    # 末尾再帰：再帰呼び出しが lambda 本体の if の分岐先＝末尾位置。
+    # TAP ありなら D の深さが伸びず、AP／RTN もほぼ消えるはず。
+    ("(sum 100) tail-recursive via letrec",
+     ['letrec',
+      [['sum', ['lambda', ['n', 'acc'],
+                ['if', ['=', 'n', 0], 'acc',
+                 ['sum', ['-', 'n', 1], ['+', 'acc', 'n']]]]]],
+      ['sum', 100, 0]], 5050),
+    ("(fact 10) tail-recursive via letrec",
+     ['letrec',
+      [['f', ['lambda', ['n', 'acc'],
+              ['if', ['=', 'n', 0], 'acc',
+               ['f', ['-', 'n', 1], ['*', 'acc', 'n']]]]]],
+      ['f', 10, 1]], 3628800),
 ]
+
+
+def run_with(expr, tap):
+    """TAP の on/off を切り替えて1本実行し、(結果, マシン) を返す。"""
+    global TAP_ENABLED
+    old = TAP_ENABLED
+    TAP_ENABLED = tap
+    try:
+        code = compile_expr(expr, [], [('STOP',)])
+        m = SECD(code)
+        return m.run(), m
+    finally:
+        TAP_ENABLED = old
 
 
 def main():
@@ -332,6 +421,23 @@ def main():
             ok = False
         print(f"[{status}] {name} => {got} (expected {expected})")
         print(m.report())
+    # TAP の効果の切り分け：末尾再帰2本を TAP あり／なしで比べる。
+    # TAP なしでも結果は同じになるはず（最適化の有無だけの差）。
+    print("--- TAP on/off comparison (tail-recursive programs) ---")
+    for name, expr, expected in TESTS[-2:]:
+        got_on, m_on = run_with(expr, True)
+        got_off, m_off = run_with(expr, False)
+        total_on = sum(m_on.counts.values())
+        total_off = sum(m_off.counts.values())
+        print(f"{name}: TAP on => {got_on}, total {total_on}, "
+              f"AP {m_on.counts.get('AP', 0)}, TAP {m_on.counts.get('TAP', 0)}, "
+              f"RTN {m_on.counts.get('RTN', 0)}, D max {m_on.max_d}")
+        print(f"{name}: TAP off => {got_off}, total {total_off}, "
+              f"AP {m_off.counts.get('AP', 0)}, RTN {m_off.counts.get('RTN', 0)}, "
+              f"D max {m_off.max_d}")
+        if got_on != expected or got_off != expected:
+            ok = False
+            print("  MISMATCH: expected", expected)
     print("ALL OK" if ok else "SOME FAILED")
     return 0 if ok else 1
 

@@ -1,5 +1,92 @@
 # TangLisp Companion (Android) — v0
 
+## v0.7.3 paced input box (2026-11-27, third hardware run)
+
+With SDWALL typed cleanly, `(delete-file SYS.LSP)` from the
+input box came back "unbound variable": the SEND button still
+wrote at full speed, and a dropped byte inside the name makes a
+different symbol. The prim itself is registered (checked in
+lisp_sd.c). Hand-typed commands now go through the same
+one-byte-at-a-time queue (3 ms spacing) as Send text.
+APK: versionCode 14 / versionName 0.7.3, manual pipeline.
+
+## v0.7.2 per-byte pacing (2026-11-27, second hardware run)
+
+v0.7.1's typing still lost a byte: the console showed every
+define prefixed with the "... " continuation prompt and no
+`#<closure>` results — one ')' had vanished early, so the REPL
+accumulated all 59 lines into a single never-completed form.
+16-byte chunks still burst at full baud within the chunk, and
+the echo-bound RX service rate is only ~1 byte per frame time.
+Send text now sends **one byte every 3 ms** (~30x margin;
+SDWALL takes ~15 s of typing plus prompt waits). The paren
+counting itself was never wrong (host-verified); the wire was.
+APK: versionCode 13 / versionName 0.7.2, manual pipeline.
+
+## v0.7.1 pacing fixes (2026-11-27, after the first hardware run)
+
+The first on-hardware bootstrap run taught three lessons:
+
+- **Typing needs pacing within lines.** The firmware REPL echoes
+  every received char through a blocking `putc_`, so its RX
+  service rate is ~1 byte per frame time, and the FPGA UART has a
+  1-byte holding register that drops on overrun. Full-speed lines
+  lost bytes mid-line and produced garbled (but balanced, so
+  silently wrong) defines. Send text now writes each line in
+  16-byte chunks 25 ms apart (~640 B/s).
+- **The bytes arena holds exactly one 512-byte block, ever**
+  (BYTES_ARENA_SIZE 528, bump-allocated, never reclaimed). Typing
+  SDWALL twice in one power session makes `(define buf
+  (make-bytes 512))` fail with "arena full" and poisons the
+  driver. Bootstrap rule: reset first, type SDWALL exactly once.
+- **Raw payload streaming is fragile by design**: the driver's
+  per-byte interpreted loop conses a few cells per byte, so a GC
+  pause mid-stream eats bytes at any practical pacing. The
+  payload is now sent in 32-byte chunks 40 ms apart and the
+  WAIT_DONE prompt race is fixed (an already-arrived prompt was
+  discarded with the scan buffer), which keeps small files
+  (CONFIG.LSP, 20 B) workable — but the supported route for the
+  library is the **world path**, which streams nothing: Send
+  text SDWALL.LSP, Send text SYS.LSP, `(save LIBW.BIN)`, reboot,
+  pick LIBW.BIN in the boot menu, then repair the one thing a
+  world cannot carry with `(set! buf (make-bytes 512))`
+  (byte arrays live outside the heap image; `set!` is required
+  because the driver closures captured the old binding).
+  `(sys-marker)` -> 777 confirms the library is live.
+- APK: versionCode 12 / versionName 0.7.1, manual pipeline, dex
+  verified.
+
+## v0.7 text send / bootstrap (2026-11-27)
+
+- **Send text** button (own row under the action row): pick a
+  text file and the app streams it as console input, one line per
+  REPL prompt ("> " at a form boundary, "... " inside a form),
+  starting from a sacrificial newline. Status shows line x/y;
+  30 s without a prompt fails the send.
+- Purpose: the first bootstrap. On a card with no SDW driver yet,
+  `lisp-sd/card/SDWALL.LSP` (SDW1..6 rendered for typing by
+  `lisp-sd/hosttest/make_sdwall.py`: comments stripped, forms
+  wrapped to <= 200-char lines after ')' only, the 409-char dsec
+  split into dchk + dsec via a self argument — the REPL line
+  buffer is 256 and its expr buffer 384) goes in through Send
+  text and defines `(recv-file)` in RAM. Send file then persists
+  SYS.LSP / CONFIG.LSP / SDW1..6.LSP; its leading `(load SDWn.LSP)`
+  steps error harmlessly on that first run because the defines
+  are already resident. The board must be at the REPL prompt,
+  not the boot menu.
+- Host-verified end to end by
+  `lisp-sd/hosttest/run_bootstrap_check.py` (typed driver ->
+  recv-file byte-exact -> next boot (dir) lists it and (load)
+  works). One host-only artifact found there: within a session
+  the C side cannot see driver-written files, because the host's
+  Lisp SPI emulator and C image-backed SDLOW share writes only
+  at process exit; on hardware there is one card and no split.
+- Also dropped the obsolete "over 1279 bytes cannot be (load)ed"
+  note from Send file: PROG42's streaming reader removed the cap.
+- APK: versionCode 11 / versionName 0.7, manual pipeline, dex
+  verified (STORE-READY + the text-send strings present).
+  Not yet run on hardware.
+
 ## v0.6 config-flash burn (2026-11-25)
 
 - **Flash** button (main screen): pick a raw flash image (the
