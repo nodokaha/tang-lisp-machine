@@ -38,148 +38,356 @@
             android:text="Connect" />
     </LinearLayout>
 
-    <!-- Action row: three equal-width buttons. Keeping these out of
-         the status row — four buttons beside the status text crushed
-         it to zero width and clipped the last button off-screen. -->
-    <LinearLayout
-        android:layout_width="match_parent"
+    <!-- Keyboard direct mode (v0.8): while ON and connected, a USB /
+         Bluetooth hardware keyboard types straight into the board
+         through the paced queue (digits included, for the boot menu). -->
+    <Switch
+        android:id="@+id/keyboardSwitch"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginTop="8dp">
+        android:layout_marginTop="4dp"
+        android:text="Keyboard direct mode"
+        android:textColor="@color/text_cream"
+        android:textSize="14sp" />
 
-        <Button
-            android:id="@+id/worldButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:backgroundTint="@color/key_bg"
-            android:textColor="@color/text_cream"
-            android:text="World" />
-
-        <Button
-            android:id="@+id/sendFileButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:backgroundTint="@color/key_bg"
-            android:textColor="@color/text_cream"
-            android:text="Send file" />
-
-        <Button
-            android:id="@+id/flashButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:backgroundTint="@color/key_bg"
-            android:textColor="@color/text_cream"
-            android:text="Flash" />
-    </LinearLayout>
-
-    <!-- Text send: streams a text file as console input, one line
-         per REPL prompt. Its own full-width row so the three-way
-         action split above stays readable. -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginTop="8dp">
-
-        <Button
-            android:id="@+id/sendTextButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:backgroundTint="@color/key_bg"
-            android:textColor="@color/text_cream"
-            android:text="Send text" />
-    </LinearLayout>
-
-    <!-- Flash progress: only visible while a burn runs. -->
-    <ProgressBar
-        android:id="@+id/flashProgress"
-        style="?android:attr/progressBarStyleHorizontal"
+    <!-- Tool launcher (v0.8): a Flipper-style menu. Selecting a tool
+         shows its panel below; the status row and Connect stay put. -->
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:max="100"
-        android:progress="0"
-        android:progressTint="@color/accent"
-        android:visibility="gone" />
+        android:scrollbars="none">
 
-    <ScrollView
-        android:id="@+id/consoleScroll"
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/toolConsole"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:backgroundTint="@color/accent"
+                android:textColor="@color/accent_text"
+                android:text="Console" />
+
+            <Button
+                android:id="@+id/toolScreen"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Screen" />
+
+            <Button
+                android:id="@+id/toolSendFile"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Send file" />
+
+            <Button
+                android:id="@+id/toolSendText"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Send text" />
+
+            <Button
+                android:id="@+id/toolFlash"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Flash" />
+
+            <Button
+                android:id="@+id/toolWorld"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="World" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <FrameLayout
+        android:id="@+id/panelHost"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:layout_marginTop="8dp"
-        android:background="@drawable/console_bg">
-
-        <TextView
-            android:id="@+id/consoleText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="@color/console_text"
-            android:textSize="13sp"
-            android:padding="8dp" />
-    </ScrollView>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
         android:layout_marginTop="8dp">
 
-        <EditText
-            android:id="@+id/inputField"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:hint="(define x 42)"
-            android:textColor="@color/text_cream"
-            android:textColorHint="@color/text_muted"
-            android:backgroundTint="@color/accent"
-            android:imeOptions="actionSend"
-            android:inputType="text"
-            android:importantForAutofill="no" />
+        <!-- Console panel: the v0 console, unchanged inside. -->
+        <LinearLayout
+            android:id="@+id/panelConsole"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
 
-        <Button
-            android:id="@+id/sendButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:backgroundTint="@color/accent"
-            android:textColor="@color/accent_text"
-            android:text="Send" />
-    </LinearLayout>
+            <ScrollView
+                android:id="@+id/consoleScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="@drawable/console_bg">
 
-    <!-- Boot-launcher keys: a digit selects a menu entry on the board,
-         Enter confirms lines at the REPL. Digits are sent without newline. -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginTop="4dp">
+                <TextView
+                    android:id="@+id/consoleText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:textColor="@color/console_text"
+                    android:textSize="13sp"
+                    android:padding="8dp" />
+            </ScrollView>
 
-        <Button android:id="@+id/key1" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="1" />
-        <Button android:id="@+id/key2" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="2" />
-        <Button android:id="@+id/key3" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="3" />
-        <Button android:id="@+id/key4" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="4" />
-        <Button android:id="@+id/key5" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="5" />
-    </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginTop="8dp">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
+                <EditText
+                    android:id="@+id/inputField"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="(define x 42)"
+                    android:textColor="@color/text_cream"
+                    android:textColorHint="@color/text_muted"
+                    android:backgroundTint="@color/accent"
+                    android:imeOptions="actionSend"
+                    android:inputType="text"
+                    android:importantForAutofill="no" />
 
-        <Button android:id="@+id/key6" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="6" />
-        <Button android:id="@+id/key7" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="7" />
-        <Button android:id="@+id/key8" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="8" />
-        <Button android:id="@+id/key9" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="9" />
-        <Button android:id="@+id/key0" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="0" />
-        <Button android:id="@+id/keyEnter" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="⏎" />
-    </LinearLayout>
+                <Button
+                    android:id="@+id/sendButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:backgroundTint="@color/accent"
+                    android:textColor="@color/accent_text"
+                    android:text="Send" />
+            </LinearLayout>
+
+            <!-- Boot-launcher keys: a digit selects a menu entry on the board,
+                 Enter confirms lines at the REPL. Digits are sent without newline. -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginTop="4dp">
+
+                <Button android:id="@+id/key1" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="1" />
+                <Button android:id="@+id/key2" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="2" />
+                <Button android:id="@+id/key3" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="3" />
+                <Button android:id="@+id/key4" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="4" />
+                <Button android:id="@+id/key5" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="5" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button android:id="@+id/key6" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="6" />
+                <Button android:id="@+id/key7" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="7" />
+                <Button android:id="@+id/key8" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="8" />
+                <Button android:id="@+id/key9" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="9" />
+                <Button android:id="@+id/key0" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="0" />
+                <Button android:id="@+id/keyEnter" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="⏎" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Screen panel (v0.8): renders SCREEN-PROTOCOL frames the
+             board sends with (scr-flush). Reversed cells swap fg/bg. -->
+        <LinearLayout
+            android:id="@+id/panelScreen"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/screenText"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="@drawable/console_bg"
+                android:fontFamily="monospace"
+                android:textColor="@color/console_text"
+                android:textSize="12sp"
+                android:padding="8dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginTop="8dp">
+
+                <Button
+                    android:id="@+id/screenNextButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="@color/key_bg"
+                    android:textColor="@color/text_cream"
+                    android:text="Next" />
+
+                <Button
+                    android:id="@+id/screenOkButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="@color/accent"
+                    android:textColor="@color/accent_text"
+                    android:text="OK" />
+
+                <Button
+                    android:id="@+id/screenBackButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="@color/key_bg"
+                    android:textColor="@color/text_cream"
+                    android:text="Back" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Frames from (scr-flush) appear here. Next sends n, OK sends CR, Back sends b."
+                android:textColor="@color/text_muted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Send file panel: the button moved here from the old action row. -->
+        <LinearLayout
+            android:id="@+id/panelSendFile"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Store a file on the board's SD card via the on-card Lisp driver (SDW1..6.LSP). The board must be at the REPL."
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/sendFileButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Send file" />
+        </LinearLayout>
+
+        <!-- Send text panel: streams a text file as console input. -->
+        <LinearLayout
+            android:id="@+id/panelSendText"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Type a text file into the REPL, one line per prompt. This is the bootstrap path for SDWALL.LSP."
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/sendTextButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Send text" />
+        </LinearLayout>
+
+        <!-- Flash panel: JTAG config-flash burn. -->
+        <LinearLayout
+            android:id="@+id/panelFlash"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Burn a raw config-flash image (fs2flash.py output) into the GW5A via JTAG. Takes about 10 minutes; the debugger itself is never written."
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/flashButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Flash" />
+
+            <!-- Flash progress: only visible while a burn runs. -->
+            <ProgressBar
+                android:id="@+id/flashProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="@color/accent"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- World panel: live fetch from the board, or the viewer. -->
+        <LinearLayout
+            android:id="@+id/panelWorld"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Connected: fetch the board's live world with (dump) and open the viewer. Disconnected: open the viewer to pick a saved world file."
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/worldButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="World" />
+        </LinearLayout>
+    </FrameLayout>
 
 </LinearLayout>

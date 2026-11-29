@@ -12,10 +12,16 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
@@ -47,6 +53,11 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         private const val TEXT_CHUNK_MS = 3L
         private const val MAX_SEND_BYTES = 65_536
         private const val MAX_FLASH_BYTES = 8 * 1024 * 1024
+        // Screen frames (SCREEN-PROTOCOL.md v1): the board's
+        // (scr-flush) wraps a 40x15 char+attr grid in these markers.
+        private const val SCR_BEGIN = "#SCR#"
+        private const val SCR_END = "#END#"
+        private const val SCR_MAX_FRAME_BYTES = 16_384
     }
 
     private lateinit var statusText: TextView
@@ -55,6 +66,26 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     private lateinit var consoleScroll: ScrollView
     private lateinit var inputField: EditText
     private lateinit var connectButton: Button
+
+    // ---- v0.8: keyboard direct mode, screen receiver, tool panels ----
+    private lateinit var keyboardSwitch: Switch
+    private lateinit var screenText: TextView
+    @Volatile private var keyboardMode = false
+
+    private enum class Tool { CONSOLE, SCREEN, SEND_FILE, SEND_TEXT, FLASH, WORLD }
+
+    private var currentTool = Tool.CONSOLE
+    private val toolButtons = mutableMapOf<Tool, Button>()
+    private val toolPanels = mutableMapOf<Tool, android.view.View>()
+
+    // Screen model: the last complete frame, as chars + reversed
+    // flags. Bytes of a partial frame wait in scrBuf (see
+    // extractScreenFrames).
+    private val scrBuf = mutableListOf<Byte>()
+    private var scrCols = 40
+    private var scrRows = 15
+    private var scrChars: Array<CharArray> = Array(scrRows) { CharArray(scrCols) { ' ' } }
+    private var scrRev: Array<BooleanArray> = Array(scrRows) { BooleanArray(scrCols) }
 
     private var port: UsbSerialPort? = null
     private var ioManager: SerialInputOutputManager? = null
@@ -245,6 +276,47 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
             findViewById<Button>(id).setOnClickListener { writeBytes(byteArrayOf(digit.code.toByte())) }
         }
         findViewById<Button>(R.id.keyEnter).setOnClickListener { writeBytes("\n".toByteArray()) }
+
+        // ---- v0.8 wiring: keyboard direct mode toggle ----
+        keyboardSwitch = findViewById(R.id.keyboardSwitch)
+        keyboardSwitch.setOnCheckedChangeListener { _, checked ->
+            keyboardMode = checked
+            setStatus(
+                if (checked) "Keyboard direct mode on" else "Keyboard direct mode off"
+            )
+        }
+
+        // ---- v0.8 wiring: screen panel buttons (SCREEN-PROTOCOL v1:
+        // NEXT = 'n', OK = CR, BACK = 'b', all through the pacer) ----
+        screenText = findViewById(R.id.screenText)
+        findViewById<Button>(R.id.screenNextButton).setOnClickListener {
+            writePaced("n".toByteArray())
+        }
+        findViewById<Button>(R.id.screenOkButton).setOnClickListener {
+            writePaced("\r".toByteArray())
+        }
+        findViewById<Button>(R.id.screenBackButton).setOnClickListener {
+            writePaced("b".toByteArray())
+        }
+        renderScreen()
+
+        // ---- v0.8 wiring: Flipper-style tool launcher ----
+        toolButtons[Tool.CONSOLE] = findViewById(R.id.toolConsole)
+        toolButtons[Tool.SCREEN] = findViewById(R.id.toolScreen)
+        toolButtons[Tool.SEND_FILE] = findViewById(R.id.toolSendFile)
+        toolButtons[Tool.SEND_TEXT] = findViewById(R.id.toolSendText)
+        toolButtons[Tool.FLASH] = findViewById(R.id.toolFlash)
+        toolButtons[Tool.WORLD] = findViewById(R.id.toolWorld)
+        toolPanels[Tool.CONSOLE] = findViewById(R.id.panelConsole)
+        toolPanels[Tool.SCREEN] = findViewById(R.id.panelScreen)
+        toolPanels[Tool.SEND_FILE] = findViewById(R.id.panelSendFile)
+        toolPanels[Tool.SEND_TEXT] = findViewById(R.id.panelSendText)
+        toolPanels[Tool.FLASH] = findViewById(R.id.panelFlash)
+        toolPanels[Tool.WORLD] = findViewById(R.id.panelWorld)
+        for ((tool, button) in toolButtons) {
+            button.setOnClickListener { selectTool(tool) }
+        }
+        selectTool(Tool.CONSOLE)
 
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
@@ -501,6 +573,7 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     }
 
     private fun disconnect() {
+        scrBuf.clear()
         sendState = SendFlow.IDLE
         sendTimeout?.let { uiHandler.removeCallbacks(it) }
         textState = TextFlow.IDLE
@@ -518,7 +591,11 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
 
     override fun onNewData(data: ByteArray) {
         if (captureState == Capture.IDLE) {
-            val text = String(data, Charsets.UTF_8)
+            // Screen frames are lifted out of the stream first;
+            // everything else reaches the console unchanged.
+            val rest = extractScreenFrames(data)
+            if (rest.isEmpty()) return
+            val text = String(rest, Charsets.UTF_8)
             runOnUiThread { appendConsole(text) }
             if (sendState != SendFlow.IDLE) scanSendFlow(text)
             if (textState != TextFlow.IDLE) scanTextFlow(text)
@@ -614,9 +691,9 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         }
     }
 
-    private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
+    private fun indexOf(haystack: ByteArray, needle: ByteArray, from: Int = 0): Int {
         if (needle.isEmpty() || haystack.size < needle.size) return -1
-        for (i in 0..haystack.size - needle.size) {
+        for (i in from..haystack.size - needle.size) {
             var ok = true
             for (j in needle.indices) {
                 if (haystack[i + j] != needle[j]) { ok = false; break }
@@ -921,6 +998,186 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
             setStatus("Write failed: ${e.message}")
             false
         }
+    }
+
+    // ---- v0.8: tool launcher ----
+
+    private fun selectTool(tool: Tool) {
+        currentTool = tool
+        for ((t, panel) in toolPanels) {
+            panel.visibility =
+                if (t == tool) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        val accent = android.content.res.ColorStateList.valueOf(getColor(R.color.accent))
+        val plain = android.content.res.ColorStateList.valueOf(getColor(R.color.key_bg))
+        for ((t, button) in toolButtons) {
+            if (t == tool) {
+                button.backgroundTintList = accent
+                button.setTextColor(getColor(R.color.accent_text))
+            } else {
+                button.backgroundTintList = plain
+                button.setTextColor(getColor(R.color.text_cream))
+            }
+        }
+    }
+
+    // ---- v0.8: keyboard direct mode ----
+    //
+    // While the toggle is ON and the port is open, hardware key
+    // events (USB / Bluetooth keyboard) bypass the UI and go
+    // straight to the board through the same one-byte-at-a-time
+    // pacer as hand-typed input: printable chars as-is (digits
+    // included, so the boot menu works), ENTER as CR, DEL as
+    // backspace. When OFF — or disconnected — events fall through
+    // to the normal framework handling, exactly as before v0.8.
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (keyboardMode && port != null && event.action == KeyEvent.ACTION_DOWN) {
+            val b = hardwareKeyByte(event)
+            if (b != null) {
+                writePaced(byteArrayOf(b))
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun hardwareKeyByte(event: KeyEvent): Byte? {
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                return '\r'.code.toByte()
+            KeyEvent.KEYCODE_DEL -> return 0x08.toByte()
+        }
+        if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return null
+        val u = event.unicodeChar
+        return if (u in 32..126) u.toByte() else null
+    }
+
+    // ---- v0.8: screen receiver (SCREEN-PROTOCOL.md v1) ----
+    //
+    // A frame is "#SCR# <cols> <rows>", then per row a hex line of
+    // char codes and a hex line of attribute bytes, then "#END#".
+    // Frames are removed from the console stream; the bytes around
+    // them pass through untouched. Only a tail that is a proper
+    // prefix of the begin marker is ever held back, so REPL
+    // prompts ("> ") are never delayed waiting for more input.
+
+    private fun extractScreenFrames(data: ByteArray): ByteArray {
+        for (b in data) scrBuf.add(b)
+        val out = mutableListOf<Byte>()
+        val begin = SCR_BEGIN.toByteArray(Charsets.US_ASCII)
+        val end = SCR_END.toByteArray(Charsets.US_ASCII)
+        while (true) {
+            val buf = ByteArray(scrBuf.size) { scrBuf[it] }
+            val bi = indexOf(buf, begin)
+            if (bi < 0) {
+                var hold = 0
+                for (k in 1 until begin.size) {
+                    if (buf.size < k) break
+                    var ok = true
+                    for (j in 0 until k) {
+                        if (buf[buf.size - k + j] != begin[j]) { ok = false; break }
+                    }
+                    if (ok) hold = k
+                }
+                val release = buf.size - hold
+                for (k in 0 until release) out.add(buf[k])
+                scrBuf.clear()
+                for (k in release until buf.size) scrBuf.add(buf[k])
+                break
+            }
+            val ei = indexOf(buf, end, bi + begin.size)
+            if (ei < 0) {
+                // Frame started but has not fully arrived: release
+                // what precedes it and wait for the rest.
+                for (k in 0 until bi) out.add(buf[k])
+                scrBuf.clear()
+                for (k in bi until buf.size) scrBuf.add(buf[k])
+                if (scrBuf.size > SCR_MAX_FRAME_BYTES) {
+                    // A marker lookalike that never completes: hand
+                    // it to the console rather than buffering forever.
+                    for (b in scrBuf) out.add(b)
+                    scrBuf.clear()
+                }
+                break
+            }
+            for (k in 0 until bi) out.add(buf[k])
+            val frameText = String(buf, bi, ei + end.size - bi, Charsets.US_ASCII)
+            parseScreenFrame(frameText)
+            var rest = ei + end.size
+            if (rest < buf.size && buf[rest] == '\n'.code.toByte()) rest++
+            scrBuf.clear()
+            for (k in rest until buf.size) scrBuf.add(buf[k])
+        }
+        return ByteArray(out.size) { out[it] }
+    }
+
+    private fun parseScreenFrame(frameText: String) {
+        val lines = frameText.split('\n').map { it.trimEnd('\r') }
+        if (lines.isEmpty()) return
+        val head = lines[0].split(' ').filter { it.isNotEmpty() }
+        if (head.size < 3 || head[0] != SCR_BEGIN) return
+        val cols = head[1].toIntOrNull() ?: return
+        val rows = head[2].toIntOrNull() ?: return
+        if (cols <= 0 || rows <= 0 || cols > 200 || rows > 60) return
+        if (lines.size < 1 + 2 * rows) return
+        val newChars = Array(rows) { CharArray(cols) { ' ' } }
+        val newRev = Array(rows) { BooleanArray(cols) }
+        for (r in 0 until rows) {
+            val charLine = lines[1 + 2 * r]
+            val attrLine = lines[2 + 2 * r]
+            if (charLine.length < cols * 2 || attrLine.length < cols * 2) return
+            for (c in 0 until cols) {
+                val code = hexByte(charLine, c * 2) ?: return
+                val attr = hexByte(attrLine, c * 2) ?: return
+                newChars[r][c] = if (code in 32..126) code.toChar() else ' '
+                newRev[r][c] = (attr and 1) != 0
+            }
+        }
+        scrCols = cols
+        scrRows = rows
+        scrChars = newChars
+        scrRev = newRev
+        runOnUiThread {
+            renderScreen()
+            // A frame means a screen app is talking: show it.
+            if (currentTool != Tool.SCREEN) selectTool(Tool.SCREEN)
+        }
+    }
+
+    private fun hexByte(s: String, at: Int): Int? {
+        val hi = Character.digit(s[at], 16)
+        val lo = Character.digit(s[at + 1], 16)
+        if (hi < 0 || lo < 0) return null
+        return hi * 16 + lo
+    }
+
+    private fun renderScreen() {
+        if (!::screenText.isInitialized) return
+        val fg = getColor(R.color.console_text)
+        val bg = getColor(R.color.console_bg)
+        val text = StringBuilder()
+        for (r in 0 until scrRows) {
+            if (r > 0) text.append('\n')
+            text.append(String(scrChars[r]))
+        }
+        val span = SpannableString(text.toString())
+        for (r in 0 until scrRows) {
+            for (c in 0 until scrCols) {
+                if (scrRev[r][c]) {
+                    val start = r * (scrCols + 1) + c
+                    span.setSpan(
+                        BackgroundColorSpan(fg), start, start + 1,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    span.setSpan(
+                        ForegroundColorSpan(bg), start, start + 1,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            }
+        }
+        screenText.text = span
     }
 
     // ---- UI helpers ----

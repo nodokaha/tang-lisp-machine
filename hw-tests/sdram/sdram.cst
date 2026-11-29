@@ -1,0 +1,115 @@
+// sdram.cst — Tang Primer 25K (GW5A-LV25MG121NC1, Device Version A)
+// SDRAM test constraints.
+//
+// Ball sources (all three agree on every SDRAM ball — see README.md):
+//   [N] sipeed/TangPrimer-25K-example, nestang-25k/src/nestang.cst
+//   [L] ZiyangYE/LicheeTang25k_SDRAM (branch 133M), sdram/src/sdram.cst
+//   [S] Official module schematic "Tang_sdram_xsds_V1.1_Schematic"
+//       (dl.sipeed.com/TANG/PMOD/TANG_SDRAM/) — gives the module-side
+//       header pin numbers cited below and the chip topology.
+// Board clock / UART balls are from ~/workspace/tang/lisp-sd/tang_sd.cst
+// (and agree with [N] and [L]).
+
+// ---- board: 50MHz clock + dock UART (via the BL616 debugger) ----
+IO_LOC "clk" E2;
+IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3;
+IO_LOC "uart_tx" C3;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "uart_rx" B3;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=OFF BANK_VCCIO=3.3;
+
+// ---- SDRAM clock: header pin 20 [S], ball E3 [N][L] ----
+IO_LOC "sdram_clk" E3;
+IO_PORT "sdram_clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// ---- SDRAM chip-select BIT: header pin 33 = net SDRAM_CS0 [S].
+// Feeds U1 CS# directly and U2 CS# via a 74LVC1G04 inverter [S]:
+// drive 0 to select U1, 1 to select U2. Ball K9 [N][L]. ----
+IO_LOC "sdram_cs" K9;
+IO_PORT "sdram_cs" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// ---- command lines: RAS# pin 32, CAS# pin 31, WE# pin 27 [S] ----
+IO_LOC "sdram_ras_n" L10;
+IO_PORT "sdram_ras_n" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_cas_n" K10;
+IO_PORT "sdram_cas_n" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_we_n" J7;
+IO_PORT "sdram_we_n" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// ---- bank address: BA0 pin 34, BA1 pin 35 [S]; balls [N][L] ----
+IO_LOC "sdram_ba[0]" L9;
+IO_PORT "sdram_ba[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_ba[1]" K8;
+IO_PORT "sdram_ba[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// ---- address A0..A12: header pins 37,38,39,40,28,25,26,23,24,21,36,22,19 [S]; balls [N][L] ----
+IO_LOC "sdram_a[0]" F6;
+IO_PORT "sdram_a[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[1]" F7;
+IO_PORT "sdram_a[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[2]" J10;
+IO_PORT "sdram_a[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[3]" J11;
+IO_PORT "sdram_a[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[4]" K7;
+IO_PORT "sdram_a[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[5]" H2;
+IO_PORT "sdram_a[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[6]" H1;
+IO_PORT "sdram_a[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[7]" H4;
+IO_PORT "sdram_a[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[8]" G4;
+IO_PORT "sdram_a[8]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[9]" J2;
+IO_PORT "sdram_a[9]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[10]" J8;
+IO_PORT "sdram_a[10]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[11]" J1;
+IO_PORT "sdram_a[11]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_a[12]" D1;
+IO_PORT "sdram_a[12]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// ---- data masks: DQM0 = LDM (DQ7:0) pin 29, DQM1 = UDM (DQ15:8) pin 30 [S]; balls [N][L] ----
+IO_LOC "sdram_dqm[0]" L8;
+IO_PORT "sdram_dqm[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dqm[1]" L7;
+IO_PORT "sdram_dqm[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// ---- data DQ0..DQ15: header pins 1,2,3,4,5,6,7,8,18,17,16,15,14,13,10,9 [S]; balls [N][L] ----
+IO_LOC "sdram_dq[0]" K2;
+IO_PORT "sdram_dq[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[1]" K1;
+IO_PORT "sdram_dq[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[2]" L1;
+IO_PORT "sdram_dq[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[3]" L2;
+IO_PORT "sdram_dq[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[4]" K4;
+IO_PORT "sdram_dq[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[5]" J4;
+IO_PORT "sdram_dq[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[6]" G1;
+IO_PORT "sdram_dq[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[7]" G2;
+IO_PORT "sdram_dq[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[8]" E1;
+IO_PORT "sdram_dq[8]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[9]" A1;
+IO_PORT "sdram_dq[9]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[10]" F2;
+IO_PORT "sdram_dq[10]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[11]" F1;
+IO_PORT "sdram_dq[11]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[12]" B2;
+IO_PORT "sdram_dq[12]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[13]" C2;
+IO_PORT "sdram_dq[13]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[14]" L4;
+IO_PORT "sdram_dq[14]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sdram_dq[15]" L3;
+IO_PORT "sdram_dq[15]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// Note: no CKE pin — CKE is tied to +3.3V on the module [S].
+// Module power: VIN on header pin 11 feeds an LM1117-3.3 on the
+// module; GND on pin 12 [S]. Neither is an FPGA signal.

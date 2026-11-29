@@ -15,6 +15,10 @@
 計測のために実装した（未決定事項の判断材料。TAP_ENABLED=False で
 旧来の AP／RTN 経由の動作に戻せる）。末尾位置の適用は TAP で D を
 経由せず、末尾位置の if は SELT（JOIN を積まない分岐）で受ける。
+call/cc は M5 で追加した：CC 命令が継続コードを引数に取り、
+(S E C D) のスナップショットを値として捕獲する。継続の適用は
+AP／TAP の中で行う。dynamic-wind はライブラリ層（secd/prelude.py）
+が raw 継続の上に載せる。
 
 使い方: python3 secd_sim.py
 """
@@ -45,7 +49,7 @@ def is_true(v):
 
 PRIMS = {
     '+': 'ADD', '-': 'SUB', '*': 'MUL', '/': 'DIV', '=': 'EQ',
-    '<': 'LT', 'atom?': 'ATOM', 'null?': 'NULL?',
+    '<': 'LT', 'atom?': 'ATOM', 'null?': 'NULL?', 'set-car!': 'SETCAR',
 }
 # car/cdr/cons は PRIM ではなく専用命令 (CAR/CDR/CONS) へ。
 
@@ -76,6 +80,22 @@ def compile_expr(expr, env, code, tail=False):
     head = expr[0]
     if head == 'quote':
         return [('LDC', expr[1])] + code
+    if head == 'call/cc':
+        # (call/cc f) は LDC NIL; (CC . 継続コード); CONS; f; AP/TAP
+        # とコンパイルする。CC は f の評価前に走るが、継続コードは
+        # このフォームの継続（code）そのものなので、コンパイラが
+        # 静的に引数として渡せる。CC はスタック先頭の nil の下を
+        # スナップショットし、継続値を積む。CONS がそれを引数
+        # リスト (cont) にし、通常の適用で f に渡る。
+        c = [(('TAP' if tail else 'AP'),)] + code
+        c = compile_expr(expr[1], env, c)
+        c = [('CONS',)] + c
+        c = [('CC', code)] + c
+        return [('LDC', NIL)] + c
+    if head == 'print':
+        # テスト用のトレース出力。(print x) は x を評価して PRINT。
+        # PRINT は S を変えないので、値はそのまま式の値になる。
+        return compile_expr(expr[1], env, [('PRINT',)] + code)
     if head == 'if':
         _, c, t, e = expr
         if tail:
@@ -154,6 +174,30 @@ def _prim_compile(fn, args, env, code):
 
 
 # ------------------------------------------------------- SECD マシン
+def _snap_d(d):
+    """ダンプのスナップショット（継続捕獲用）。
+
+    Python のリストは破壊的に触られる（step が C を pop する等）
+    ので、フレームの S と C はコピーして持ち、捕獲した継続が
+    後からの実行で壊れないようにする。E は RAP の書き換えを
+    共有するのが意味論なので、フレーム列だけコピーして中身の
+    環境は共有する。ハード側はヒープセルが不変なのでこの
+    コピーは不要で、意味論だけ合わせるための sim 側の都合。
+    """
+    out = []
+    for fr in d:
+        if len(fr) == 2:            # ('join', c)
+            out.append(('join', list(fr[1])))
+        else:                       # (s, e, c)
+            s, e, c = fr
+            out.append((list(s), e, list(c)))
+    return out
+
+
+def is_cont(v):
+    return isinstance(v, tuple) and len(v) == 5 and v[0] == 'cont'
+
+
 class SECD:
     def __init__(self, code):
         self.s = []       # スタック（先頭が top）
@@ -199,9 +243,23 @@ class SECD:
             self.s = []
             self.e = env
             self.c = list(code)
+        elif op == 'CC':
+            # 継続の捕獲。スタック先頭はコンパイラが積んだ nil で、
+            # 継続の S はその下。継続コードは命令の引数（この
+            # フォームの継続そのもの）。継続値は
+            # ('cont', S, E, C, D) の組で表す（ハードでは
+            # (MARK . (S . (E . (C . D)))) の cons 鎖）。
+            snap_s = list(self.s[1:])
+            cont = ('cont', snap_s, list(self.e), list(instr[1]),
+                    _snap_d(self.d))
+            self.s.insert(0, cont)
         elif op == 'AP':
             closure = self.s.pop(0)
             args = self.s.pop(0)
+            if is_cont(closure):
+                self._invoke(closure, args)
+                self.max_d = max(self.max_d, len(self.d))
+                return True
             code, env = closure[1], closure[2]
             self.d.append((self.s, self.e, self.c))
             self.s = []
@@ -221,6 +279,10 @@ class SECD:
             # 末尾再帰で伸びないのが要点。
             closure = self.s.pop(0)
             args = self.s.pop(0)
+            if is_cont(closure):
+                self._invoke(closure, args)
+                self.max_d = max(self.max_d, len(self.d))
+                return True
             code, env = closure[1], closure[2]
             self.s = []
             frame = []
@@ -286,6 +348,20 @@ class SECD:
         self.max_d = max(self.max_d, len(self.d))
         return True
 
+    def _invoke(self, cont, args):
+        """継続の呼び出し。引数リストの先頭を値とし、捕獲した
+        S／E／C／D を復元する（S は (値 . 捕獲時の S)）。
+        引数が無い場合は nil、余分な引数は無視する（Scheme では
+        エラーだが、この機械では寛容に定義する）。
+        スナップショットは multi-shot のためにコピーして使う。
+        """
+        v = args[0] if isinstance(args, list) else NIL
+        _, ss, ee, cc, dd = cont
+        self.s = [v] + list(ss)
+        self.e = list(ee)
+        self.c = list(cc)
+        self.d = _snap_d(dd)
+
     def run(self, limit=100000):
         n = 0
         while self.c and n < limit:
@@ -327,6 +403,11 @@ def apply_prim(name, vals):
         return not isinstance(vals[0], list)
     if name == 'NULL?':
         return vals[0] is NIL
+    if name == 'SETCAR':
+        # 対の car を書き換え、対自体を返す。ライブラリ層が
+        # 箱（可変セル）を作るための汎用プリミティブ。
+        vals[0][0] = vals[1]
+        return vals[0]
     raise ValueError(name)
 
 

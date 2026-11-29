@@ -8,5 +8,11 @@ _start:
 	sw zero, 0(t0)
 	addi t0, t0, 4
 	j 1b
-2:	call main
-3:	j 3b
+2:	la t0, __heap_start
+	la t1, __heap_end
+3:	bge t0, t1, 4f
+	sw zero, 0(t0)
+	addi t0, t0, 4
+	j 3b
+4:	call main
+5:	j 5b

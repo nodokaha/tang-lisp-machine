@@ -1,5 +1,48 @@
 # TangLisp Companion (Android) — v0
 
+## v0.8 keyboard direct mode, screen receiver, tool launcher (2026-11-30)
+
+- **Keyboard direct mode**: a Switch under the status row. While
+  ON and connected, `dispatchKeyEvent` forwards hardware keyboard
+  events (USB / Bluetooth) straight to the board through the
+  v0.7.3 one-byte-at-a-time pacer (1 byte / 3 ms): printable
+  characters as-is — digits included, so the boot menu works from
+  a real keyboard — ENTER as CR, DEL as backspace (0x08).
+  Ctrl/Alt/Meta combos and non-printables fall through to the
+  framework. OFF (or disconnected) is exactly v0.7.3 behavior.
+- **Screen receiver**: the console path now lifts
+  SCREEN-PROTOCOL v1 frames (`#SCR# 40 15` … `#END#`, see
+  `../SCREEN-PROTOCOL.md`) out of the incoming byte stream.
+  Frame spans never reach the console; all other bytes pass
+  through unchanged, and only a tail that is a proper prefix of
+  `#SCR#` is ever held back, so REPL prompts (`"> "`) are never
+  delayed. A marker lookalike that grows past 16 KB without
+  `#END#` is handed to the console instead of buffering forever.
+  The parsed 40×15 grid renders in the Screen panel (monospace;
+  reversed cells swap fg/bg via spans), a completed frame
+  auto-selects the Screen tool, and the panel's NEXT / OK / BACK
+  buttons send `n` / CR / `b` through the pacer. Frames are only
+  extracted while the world-fetch capture is idle; that path is
+  unchanged. The partial-frame buffer is cleared on disconnect.
+- **Tool launcher**: the main screen's top area is now a
+  Flipper-style tool menu — Console / Screen / Send file /
+  Send text / Flash / World — and each tool shows its panel in
+  the area below (selected tool is amber). The four action
+  buttons moved into their panels **with the same view IDs**, so
+  every existing flow (world fetch, file send, text send, flash,
+  digit pad, paced input box, lamplight indicator) is wired
+  exactly as before.
+- APK: versionCode 15 / versionName 0.8.0, manual pipeline,
+  787,876 bytes, dex verified (`#SCR#`, `#END#`,
+  "Keyboard direct mode on/off", `dispatchKeyEvent` present;
+  STORE-READY and FLASH_WRITE_DONE still present). d8 shows only
+  the usual benign kotlin.Metadata warnings. `build.gradle.kts`
+  version fields were synced (they had gone stale at 10/0.6.4).
+  Not yet run on hardware — first on-device checks: keyboard
+  mode with a USB keyboard (digits at the boot menu, letters at
+  the REPL), and `(scr-flush)` from SCR.LSP landing in the
+  Screen panel.
+
 ## v0.7.3 paced input box (2026-11-27, third hardware run)
 
 With SDWALL typed cleanly, `(delete-file SYS.LSP)` from the

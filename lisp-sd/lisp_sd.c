@@ -22,6 +22,13 @@
 #define SPI_STAT  (*(volatile unsigned int *)0x03000004u)
 #define SPI_CTRL  (*(volatile unsigned int *)0x03000008u)
 
+// PROG44: layout_id.h is generated at build time by gen_layout_id.py
+// from the linked pass-1 binary (see build_fw.sh); it carries the
+// layout fingerprint that world files are stamped with. The build
+// fails if the header is missing, so a stale or absent fingerprint
+// can never ship silently.
+#include "layout_id.h"
+
 // ---------- minimal runtime helpers (in case gcc emits calls) ----------
 // volatile pointers: without them (and without -fno-builtin) gcc's
 // loop-idiom recognizer turns the loop in memset into a call to
@@ -722,7 +729,7 @@ struct Cell { val car, cdr; };
 // NCELLS was 950 until Stage 3d; trimmed to fit the FAT write code
 // in the 32K RAM budget (named worlds on SD make up the difference).
 #define NCELLS 2560
-static struct Cell cells[NCELLS] __attribute__((aligned(8))); // tagged pointers require 8-alignment
+static struct Cell cells[NCELLS] __attribute__((aligned(8), section(".heap.cells"))); // tagged pointers require 8-alignment; PROG44: pinned by link.ld
 static val car(val v) { return ((struct Cell *)v)->car; }
 static val cdr(val v) { return ((struct Cell *)v)->cdr; }
 
@@ -739,7 +746,7 @@ static void error_(const char *msg)
 // so cons() may run gc() when the heap runs dry, even mid-eval. ----
 #define NWORDS ((NCELLS + 31) / 32)
 #define NROOTS 1024 // 512 until Stage 3d; measured ~3.7 roots per eval level
-static val roots[NROOTS];
+static val roots[NROOTS] __attribute__((section(".heap.roots")));
 static int nroots = 0;
 // Overflow must be loud, never silent: a dropped root lets the GC
 // sweep a live value, and eval() also writes roots[base] directly.
@@ -750,15 +757,23 @@ static void push_root(val v)
     if (nroots < NROOTS) roots[nroots++] = v;
     else error_("root stack full");
 }
-static unsigned markbits[NWORDS];
-static unsigned usedbits[NWORDS];
+static unsigned markbits[NWORDS] __attribute__((section(".heap.markbits")));
+static unsigned usedbits[NWORDS] __attribute__((section(".heap.usedbits")));
 static val freelist = NIL;
 static val genv = NIL; // global environment (root)
 
 static void mark(val v)
 {
     while (is_cons(v)) {
-        int i = (int)(((unsigned)v - (unsigned)cells) >> 3);
+        // PROG44: never follow a pointer outside the cell array.
+        // A corrupt world must not send marking into arbitrary
+        // memory (that was the W1.BIN hang); out-of-range simply
+        // stops the walk, and heap_validate() rejects such worlds
+        // before gc() runs on them.
+        unsigned off = (unsigned)v - (unsigned)cells;
+        int i;
+        if (off >= (unsigned)sizeof(cells)) return;
+        i = (int)(off >> 3);
         if (markbits[i >> 5] & (1u << (i & 31))) return;
         markbits[i >> 5] |= (1u << (i & 31));
         mark(car(v));
@@ -810,7 +825,7 @@ static void gc_init(void)
 // ---------- symbols ----------
 struct Sym { char name[16]; };
 #define NSYMS 192
-static struct Sym symtab[NSYMS] __attribute__((aligned(8)));
+static struct Sym symtab[NSYMS] __attribute__((aligned(8), section(".heap.symtab")));
 static int nsyms = 0;
 static val sym_t, sym_quote, sym_if, sym_lambda, sym_define, sym_let,
            sym_begin, sym_closure, sym_set, sym_load, sym_save, sym_restore;
@@ -840,7 +855,7 @@ static const char *sym_name(val v) { return ((struct Sym *)(v & ~7))->name; }
 // future SPI-driver work in Lisp needs.
 static int is_bytes(val v) { return v != 0 && (v & 7) == 4; }
 #define BYTES_ARENA_SIZE 528 // one 512-byte block + header, 8-aligned
-static unsigned char bytes_arena[BYTES_ARENA_SIZE] __attribute__((aligned(8)));
+static unsigned char bytes_arena[BYTES_ARENA_SIZE] __attribute__((aligned(8), section(".heap.bytes")));
 static int bytes_used = 0;
 static int bytes_len(val v) { return *(int *)(v & ~7); }
 static unsigned char *bytes_data(val v) { return (unsigned char *)(v & ~7) + 4; }
@@ -1749,7 +1764,7 @@ static val eval(val e, val env)
                            (unsigned)sizeof(usedbits))
 #define IMG_TOTAL_BLOCKS (1u + ((IMG_PAYLOAD_BYTES + 511u) >> 9))
 #define IMG_FILE_BYTES (IMG_TOTAL_BLOCKS << 9)
-#define IMG_VERSION 12u // bumped on every layout change (2: (load), 3: SPI prims, 4: NCELLS 800 / worlds, 5: NCELLS 600 / boot launcher, 6: NCELLS 384 / F1 firmware services, 7: NCELLS 320 / stack margin, 8: NCELLS 288 / (dump) prim, 9: NCELLS 352 / NROOTS 96, 10: 64K RAM, NCELLS 2048 / NSYMS 128, 11: NSYMS 192, 12: NCELLS 2560 / eval depth limit)
+#define IMG_VERSION 13u // format generation only (PROG44 rule): bumped when the header structure or payload composition changes, NOT when code size or layout moves -- layout identity is the LAYOUT_ID fingerprint stamped at header offset 28. (2: (load), 3: SPI prims, 4: NCELLS 800 / worlds, 5: NCELLS 600 / boot launcher, 6: NCELLS 384 / F1 firmware services, 7: NCELLS 320 / stack margin, 8: NCELLS 288 / (dump) prim, 9: NCELLS 352 / NROOTS 96, 10: 64K RAM, NCELLS 2048 / NSYMS 128, 11: NSYMS 192, 12: NCELLS 2560 / eval depth limit, 13: PROG44 layout fingerprint at offset 28 + pinned heap regions)
 
 static void wr32(unsigned char *p, unsigned v)
 {
@@ -1822,6 +1837,7 @@ static void img_header(unsigned used, unsigned cksum)
     wr32(blk + 16, (unsigned)genv);
     wr32(blk + 20, cksum);
     wr32(blk + 24, IMG_PAYLOAD_BYTES);
+    wr32(blk + 28, LAYOUT_ID); // PROG44 layout fingerprint
 }
 
 // Fill blk[] with image block b (header for b == 0, payload after).
@@ -1888,9 +1904,90 @@ static int heap_save(void)
     return heap_save_to(heap_cluster);
 }
 
+// ---------- PROG44 restore safety net ----------
+// Defined with prim_names[] further down; used here for the
+// restore-time prim table check.
+static int n_prims(void);
+static const char *prim_name_at(int i);
+// Rebuilds the boot environment; defined next to main(). Used to
+// leave a sane fresh world behind when a restored image fails
+// validation after its bytes were already copied in.
+static void init_env(void);
+
+// A stored value is plausible only if it points where its tag
+// claims: conses into cells[], symbols into symtab[], byte arrays
+// into the arena, prims at a live table index. Integers and nil
+// are always fine.
+static int val_ok(val v)
+{
+    unsigned off;
+    if (v == NIL || is_int(v)) return 1;
+    if (is_cons(v)) {
+        off = (unsigned)v - (unsigned)cells;
+        return off < (unsigned)sizeof(cells) && (off & 7u) == 0;
+    }
+    if (is_sym(v)) {
+        off = (unsigned)(v & ~7) - (unsigned)symtab;
+        return off < (unsigned)sizeof(symtab) && (off & 15u) == 0;
+    }
+    if (is_bytes(v)) {
+        off = (unsigned)(v & ~7) - (unsigned)bytes_arena;
+        return off < (unsigned)BYTES_ARENA_SIZE && (off & 7u) == 0;
+    }
+    if (is_prim(v)) return (v >> 3) >= 0 && (v >> 3) < n_prims();
+    return 0;
+}
+
+// Walk the restored heap once, linearly (always terminates):
+// the saved genv and every pointer stored in a used cell must be
+// plausible. Cycles are harmless here because nothing is followed
+// recursively -- usedbits[] drives the walk.
+static int heap_validate(void)
+{
+    int i;
+    if (!val_ok(genv)) return -1;
+    for (i = 0; i < NCELLS; i++) {
+        if ((usedbits[i >> 5] >> (i & 31)) & 1u) {
+            if (!val_ok(cells[i].car) || !val_ok(cells[i].cdr))
+                return -1;
+        }
+    }
+    return 0;
+}
+
+// The prim table is not part of the fingerprint; it is checked by
+// name instead. For every genv binding whose value is a prim, the
+// binding's symbol must be the name this firmware gives that prim
+// index. Appending prims keeps old worlds valid; reordering or
+// removing one is caught here. Runs after heap_validate(), so the
+// genv chain is known to stay inside cells[]; the step bound also
+// guards against a cyclic chain.
+static int prim_table_check(void)
+{
+    val g;
+    int steps = 0;
+    for (g = genv; is_cons(g); g = cdr(g)) {
+        val pair;
+        if (++steps > NCELLS) return -1;
+        pair = car(g);
+        if (!is_cons(pair)) return -1;
+        if (is_prim(cdr(pair))) {
+            int idx = (int)(cdr(pair) >> 3);
+            if (!is_sym(car(pair))) return -1;
+            if (idx < 0 || idx >= n_prims()) return -1;
+            if (!streq(sym_name(car(pair)), prim_name_at(idx)))
+                return -1;
+        }
+    }
+    return 0;
+}
+
 // 0 = image restored (cells/symtab/usedbits/nsyms/genv overwritten,
-// freelist rebuilt by one gc). -1 = no valid image; caller falls
-// back to the AUTOEXEC path and nothing has been modified.
+// freelist rebuilt by one gc). -1 = no valid image; header and
+// checksum failures happen before anything is modified, while a
+// world that fails validation after the copy leaves a fresh boot
+// environment behind (init_env) -- either way the caller falls
+// back to the AUTOEXEC path with a sane heap.
 static int heap_restore_from(unsigned cluster, unsigned size)
 {
     struct ImgWalk w;
@@ -1904,6 +2001,13 @@ static int heap_restore_from(unsigned cluster, unsigned size)
     if (blk[0] != 'T' || blk[1] != 'L' || blk[2] != 'H' || blk[3] != 'P')
         return -1;
     if (rd32(blk + 4) != IMG_VERSION) return -1;
+    if (rd32(blk + 28) != LAYOUT_ID) {
+        // A world from another layout (or a pre-PROG44 world, whose
+        // offset 28 is zero) is rejected by name, never restored
+        // into a hang. Convert old worlds with relocate.py.
+        puts_("HEAPIMG: layout mismatch -- ignoring image\n");
+        return -1;
+    }
     payload = rd32(blk + 24);
     if (payload != IMG_PAYLOAD_BYTES) return -1;
     saved_nsyms = rd32(blk + 12);
@@ -1936,6 +2040,14 @@ static int heap_restore_from(unsigned cluster, unsigned size)
     }
     nsyms = (int)saved_nsyms;
     genv = (val)saved_genv;
+    // PROG44: validate before gc() ever follows these pointers.
+    // On failure the copied bytes are abandoned wholesale and the
+    // session restarts from a fresh boot environment.
+    if (heap_validate() != 0 || prim_table_check() != 0) {
+        puts_("HEAPIMG: invalid world -- starting fresh\n");
+        init_env();
+        return -1;
+    }
     gc(); // rebuild freelist from restored usedbits + reachability
     return 0;
 }
@@ -2304,25 +2416,25 @@ static const char *prim_names[] = {
     "dump", "name83", 0
 };
 
-int main(void)
+static int n_prims(void)
 {
-    static char line[256];
-    static char expr[384];
-    int i;
+    int i = 0;
+    while (prim_names[i]) i++;
+    return i;
+}
+static const char *prim_name_at(int i) { return prim_names[i]; }
 
-#ifdef STACK_PAINT
-    // Probe build only: paint the stack region below the live frames
-    // so a JTAG readback after a deep-recursion run shows the exact
-    // high-water mark. _stack_top comes from link.ld (64K = 0x10000).
-    {
-        extern char _stack_top;
-        volatile unsigned *p = (volatile unsigned *)((char *)&_stack_top - 24576);
-        volatile unsigned *end = (volatile unsigned *)((char *)&_stack_top - 1024);
-        while (p < end) *p++ = 0xA5A5A5A5u;
-    }
-#endif
-    puts_("\nTangLisp v2+SD -- a tiny Lisp on PicoRV32 / Tang Primer 25K\n");
+// Build the boot environment: empty heap, the special-form symbols
+// and the prim bindings, always in the same intern order (symbol
+// indices are part of every saved world). Also used to recover a
+// sane fresh world when a restored image fails validation.
+static void init_env(void)
+{
+    int i;
     gc_init();
+    nsyms = 0;
+    nroots = 0;
+    bytes_used = 0;
     sym_t = intern("t");
     sym_quote = intern("quote");
     sym_if = intern("if");
@@ -2340,6 +2452,26 @@ int main(void)
         val s = intern(prim_names[i]);
         genv = cons(cons(s, (val)((i << 3) | 6)), genv);
     }
+}
+
+int main(void)
+{
+    static char line[256];
+    static char expr[384];
+
+#ifdef STACK_PAINT
+    // Probe build only: paint the stack region below the live frames
+    // so a JTAG readback after a deep-recursion run shows the exact
+    // high-water mark. _stack_top comes from link.ld (64K = 0x10000).
+    {
+        extern char _stack_top;
+        volatile unsigned *p = (volatile unsigned *)((char *)&_stack_top - 24576);
+        volatile unsigned *end = (volatile unsigned *)((char *)&_stack_top - 1024);
+        while (p < end) *p++ = 0xA5A5A5A5u;
+    }
+#endif
+    puts_("\nTangLisp v2+SD -- a tiny Lisp on PicoRV32 / Tang Primer 25K\n");
+    init_env();
 
     sd_boot();
 
