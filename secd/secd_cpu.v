@@ -82,6 +82,20 @@ module secd_cpu #(
     output wire        print_valid,
     output wire [7:0]  print_char,
     input  wire        print_ready,
+
+    // C3b の文字入力チャネル（PRINT の対）：in_valid が立った
+    // サイクルに GETCHAR が in_data を取り込み、in_ack を返す。
+    input  wire        in_valid,
+    input  wire [7:0]  in_data,
+    output wire        in_ack,
+    // C3c-2 の SD SPI チャネル：トップの sd_spi エンジンへ。
+    // SDCS/SDFAST はレベル出力、SDBYTE は start→done の交換。
+    output reg         sd_cs_assert,
+    output reg         sd_fast,
+    output reg         sd_start,
+    output reg  [7:0]  sd_tx,
+    input  wire        sd_done,
+    input  wire [7:0]  sd_rx,
     // SDRAM コントローラ（ページャの裏側）
     output wire        sd_cmd_valid,
     output wire        sd_cmd_wr,
@@ -108,7 +122,8 @@ module secd_cpu #(
     // ---- プリミティブ番号 ----
     localparam P_ADD = 5'd0, P_SUB = 5'd1, P_MUL = 5'd2, P_DIV = 5'd3,
                P_EQ = 5'd4, P_LT = 5'd5, P_ATOM = 5'd6, P_NULLP = 5'd7,
-               P_SETCAR = 5'd8;
+               P_SETCAR = 5'd8, P_GETCHAR = 5'd9, P_PUTCHAR = 5'd10,
+               P_SDCS = 5'd11, P_SDFAST = 5'd12, P_SDBYTE = 5'd13;
 
     localparam [31:0] V_NIL = 32'd0, V_T = 32'd2, V_F = 32'd10;
     // 継続セルの目印（car に置く）。prim タグ（下位 3 ビット 110）
@@ -168,7 +183,8 @@ module secd_cpu #(
                S_AP_I3 = 8'd120, S_AP_G3 = 8'd121, S_AP_I4 = 8'd122,
                S_AP_G4 = 8'd123, S_AP_I5 = 8'd124, S_AP_G5 = 8'd125,
                S_AP_I6 = 8'd126, S_AP_G6 = 8'd127, S_AP_W5 = 8'd128,
-               S_PRIM_SCW = 8'd129;
+               S_PRIM_SCW = 8'd129, S_PRIM_GC = 8'd130,
+               S_PRIM_SDW = 8'd131;
 
     reg [7:0]  state;
     reg [31:0] S, E, C, D;
@@ -354,6 +370,7 @@ module secd_cpu #(
     reg [7:0]  emit_ret;
 
     assign print_valid = (state == S_P_EMIT);
+    assign in_ack = (state == S_PRIM_GC) && in_valid;
     assign print_char = emit_ch;
 
     wire [31:0] ptop = pstk[PDEPTH - 5'd1];
@@ -467,6 +484,8 @@ module secd_cpu #(
             running <= 1'b0; halted <= 1'b0; err <= 1'b0;
             trans_count <= 32'd0;
             S <= 0; E <= 0; C <= 0; D <= 0; HP <= 14'd0;
+            sd_cs_assert <= 1'b0; sd_fast <= 1'b0;
+            sd_start <= 1'b0; sd_tx <= 8'd0;
         end else begin
             case (state)
             // ---------- 起動 ----------
@@ -480,6 +499,8 @@ module secd_cpu #(
                     FL_V <= 32'd0; FL_CNT <= 18'd0;
                     BND_GC_DONE <= 1'b0; GC_I <= 18'd0;
                     halted <= 1'b0; err <= 1'b0; running <= 1'b1;
+                    sd_cs_assert <= 1'b0; sd_fast <= 1'b0;
+                    sd_start <= 1'b0;
                     state <= S_CLR;
                 end
             end
@@ -711,14 +732,57 @@ module secd_cpu #(
             S_PRIM_G0: begin
                 PID <= {27'd0, car_q[5:1]};
                 CNT <= fx(cdr_q);
-                state <= S_PRIM_I1;
+                if (fx(cdr_q) == 0 && car_q[5:1] == P_GETCHAR) begin
+                    // 0 引数：結果セルの cdr は今の S そのもの。
+                    // バイトが来るまで S_PRIM_GC で待つ。
+                    T1 <= S;
+                    state <= S_PRIM_GC;
+                end else begin
+                    state <= S_PRIM_I1;
+                end
+            end
+            S_PRIM_GC: begin
+                if (in_valid) begin
+                    RES <= enc({24'd0, in_data});
+                    state <= S_PRIM_W;
+                end
+            end
+            S_PRIM_SDW: begin
+                sd_start <= 1'b0;
+                if (sd_done) begin
+                    RES <= enc({24'd0, sd_rx});
+                    state <= S_PRIM_W;
+                end
             end
             S_PRIM_I1: state <= rd_ready ? S_PRIM_G1 : S_PRIM_I1;
             S_PRIM_G1: begin
                 T0 <= car_q; T1 <= cdr_q;
                 if (CNT == 32'd1) begin
-                    RES <= prim1(PID[4:0], car_q);
-                    state <= S_PRIM_W;
+                    if (PID[4:0] == P_PUTCHAR) begin
+                        // 引数の下位バイトを PRINT の送信機構で
+                        // 1 文字出し、戻り値は引数そのまま。
+                        emit_ch <= car_q[8:1];
+                        RES <= car_q;
+                        emit_ret <= S_PRIM_W;
+                        state <= S_P_EMIT;
+                    end else if (PID[4:0] == P_SDCS) begin
+                        sd_cs_assert <= (car_q[31:1] != 31'd0);
+                        RES <= car_q;
+                        state <= S_PRIM_W;
+                    end else if (PID[4:0] == P_SDFAST) begin
+                        sd_fast <= (car_q[31:1] != 31'd0);
+                        RES <= car_q;
+                        state <= S_PRIM_W;
+                    end else if (PID[4:0] == P_SDBYTE) begin
+                        // バイト交換が終わるまで S_PRIM_SDW で
+                        // 待つ（GETCHAR のストールと同じ作法）。
+                        sd_tx <= car_q[8:1];
+                        sd_start <= 1'b1;
+                        state <= S_PRIM_SDW;
+                    end else begin
+                        RES <= prim1(PID[4:0], car_q);
+                        state <= S_PRIM_W;
+                    end
                 end else begin
                     state <= S_PRIM_I2;
                 end

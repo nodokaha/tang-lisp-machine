@@ -11,8 +11,8 @@ android {
         applicationId = "org.tanglisp.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "0.8.0"
+        versionCode = 18
+        versionName = "0.8.3"
     }
 
     buildTypes {

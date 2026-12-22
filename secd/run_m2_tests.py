@@ -44,6 +44,7 @@ def build_tb():
          os.path.join(HERE, 'secd_cpu.v'), os.path.join(HERE, 'secd_pager.v'),
          os.path.join(HERE, 'uart.v'),
          os.path.join(HERE, 'tlhs_sink.v'), os.path.join(HERE, 'sd_boot.v'),
+         os.path.join(HERE, 'sd_spi.v'),
          os.path.join(HERE, 'sdram_ctrl.v'), os.path.join(HERE, 'sdram_model.v'),
          os.path.join(HERE, 'secd_top.v'), os.path.join(HERE, 'tb_top.v'),
          '--top-module', 'tb_top', '--exe', os.path.join(HERE, 'tb_sd.cpp'),

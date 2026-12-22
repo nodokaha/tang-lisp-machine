@@ -50,6 +50,8 @@ def is_true(v):
 PRIMS = {
     '+': 'ADD', '-': 'SUB', '*': 'MUL', '/': 'DIV', '=': 'EQ',
     '<': 'LT', 'atom?': 'ATOM', 'null?': 'NULL?', 'set-car!': 'SETCAR',
+    'getchar': 'GETCHAR', 'putchar': 'PUTCHAR',
+    'sdcs': 'SDCS', 'sdfast': 'SDFAST', 'sdbyte': 'SDBYTE',
 }
 # car/cdr/cons は PRIM ではなく専用命令 (CAR/CDR/CONS) へ。
 
@@ -152,6 +154,10 @@ def compile_expr(expr, env, code, tail=False):
         for a in args:
             c = compile_expr(a, env, c)
         return c
+    if isinstance(fn, str) and fn == 'getchar' and len(args) == 0:
+        # 0 引数プリミティブ（C3b の文字入力）。引数を積まずに
+        # PRIM 命令だけを置く。
+        return [('PRIM', 'GETCHAR', 0)] + code
     if isinstance(fn, str) and fn in PRIMS and len(args) in (1, 2):
         # プリミティブは専用命令へ（引数は左から順に積む）
         return _prim_compile(fn, args, env, code)
@@ -208,6 +214,17 @@ class SECD:
         self.ld_hops = []  # LD のフレーム段数 i の記録
         self.max_d = 0     # D（ダンプ）の最大深さ。末尾再帰で
         # 伸びるかどうかが TAP の効果の見分けになる。
+        self.input = []    # GETCHAR の入力バイト列（先頭から消費）
+        self.out_chars = []  # PUTCHAR の出力バイト列
+        self.sd_cs = False   # SDCS の状態（カードモデル用）
+        self.sd_fast = False  # SDFAST の状態
+        self.sd_hook = None  # SDBYTE の交換先（カードモデル）
+
+    def sd_exchange(self, b):
+        """SDBYTE の 1 バイト交換。モデルが無ければ MISO=1。"""
+        if self.sd_hook is not None:
+            return self.sd_hook(b, self.sd_cs)
+        return 0xFF
 
     def step(self):
         instr = self.c.pop(0)
@@ -340,7 +357,24 @@ class SECD:
         elif op == 'PRIM':
             _, name, n = instr
             vals = [self.s.pop(0) for _ in range(n)]
-            self.s.insert(0, apply_prim(name, vals))
+            if name == 'GETCHAR':
+                # 入力が尽きたら -1（EOF の代わり）。実機では
+                # バイトが来るまで機械が待つ。
+                v = self.input.pop(0) if self.input else -1
+                self.s.insert(0, v)
+            elif name == 'PUTCHAR':
+                self.out_chars.append(vals[0] & 0xFF)
+                self.s.insert(0, vals[0])
+            elif name == 'SDCS':
+                self.sd_cs = vals[0] != 0
+                self.s.insert(0, vals[0])
+            elif name == 'SDFAST':
+                self.sd_fast = vals[0] != 0
+                self.s.insert(0, vals[0])
+            elif name == 'SDBYTE':
+                self.s.insert(0, self.sd_exchange(vals[0] & 0xFF))
+            else:
+                self.s.insert(0, apply_prim(name, vals))
         elif op == 'STOP':
             return False
         else:

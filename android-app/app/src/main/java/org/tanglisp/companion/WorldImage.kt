@@ -112,7 +112,7 @@ class WorldImage private constructor(
             val parts = mutableListOf<String>()
             var cur = v
             var guard = 0
-            while (isCons(cur) && guard++ < 5) {
+            while (isCons(cur) && guard++ < 10) {
                 parts += summarizeShallow(car[cellIndex(cur)])
                 cur = cdr[cellIndex(cur)]
             }
@@ -139,14 +139,14 @@ class WorldImage private constructor(
     /** Full s-expression rendering, depth- and size-limited. The env of a
      *  closure is not expanded (it is circular by construction). */
     fun render(v: Int): String {
-        budget = 600
+        budget = 20000
         return renderRec(v, 0)
     }
 
     private var budget = 0
 
     private fun renderRec(v: Int, depth: Int): String {
-        if (--budget < 0 || depth > 12) return "…"
+        if (--budget < 0 || depth > 32) return "…"
         return when {
             v == 0 -> "()"
             (v and 1) == 1 -> (v shr 1).toString()
@@ -162,7 +162,7 @@ class WorldImage private constructor(
                 val forms = mutableListOf<String>()
                 var cur = body
                 var guard = 0
-                while (isCons(cur) && guard++ < 16) {
+                while (isCons(cur) && guard++ < 64) {
                     forms += renderRec(car[cellIndex(cur)], depth + 1)
                     cur = cdr[cellIndex(cur)]
                 }
@@ -193,10 +193,21 @@ class WorldImage private constructor(
         // Layout profiles per IMG_VERSION, bases from each build's
         // fw.elf symbol table. v7: PROG39 (NCELLS 320). v8: PROG40
         // with the (dump) prim (NCELLS 288, for the stack margin).
+        // v12 was never pinned, so two builds share it: the values
+        // below are PROG42's (the build that was actually flashed;
+        // PROG43 worlds such as W1F.BIN sit at cells 0x8BD0 /
+        // symtab 0x6FD0 and will not decode with these -- convert
+        // them to v13 with relocate.py). v13 is PROG44: the heap
+        // regions are pinned by the linker script, so these bases
+        // are permanent, and the world header also carries the
+        // LAYOUT_ID fingerprint at offset 28. Final layout
+        // (LAYOUT_ID 0xf00f5d90, after the byte-arena expansion):
+        // symtab moved 0x8000 -> 0x8400, cells stay 0xA000.
         private val PROFILES = mapOf(
             7 to Profile(320, 80, 0x6C60, 0x5560),
             8 to Profile(288, 80, 0x6D20, 0x5620),
-            12 to Profile(2560, 192, 0x8450, 0x6850)
+            12 to Profile(2560, 192, 0x8AF0, 0x6EF0),
+            13 to Profile(2560, 192, 0xA000, 0x8400)
         )
 
         private val PRIM_NAMES = listOf(
@@ -205,7 +216,7 @@ class WorldImage private constructor(
             "make-bytes", "bytes-ref", "bytes-set!", "bytes-length", "bytes?",
             "peek", "poke", "spi-cs", "spi-fast", "spi-byte", "ash",
             "logand", "logior", "keys", "enc", "restore", "dir", "delete-file",
-            "dump"
+            "dump", "name83"
         )
 
         fun primName(idx: Int): String =

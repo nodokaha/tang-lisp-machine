@@ -11,7 +11,7 @@ then verifies:
     SCREEN-PROTOCOL.md byte-for-byte, for the demo screen
     (selection attr on the FILES row) and for a small known
     grid (HELLO at 0,0; XY reversed at 38,14)
-  - (length scr-g) is 600
+  - (bytes-length scr-gb) is 600
   - heap used cells from a final (dump) TLHP header
 Regenerates the FAT image first.  Run after building
 /tmp/lisp_host via make_host_sd.py.
@@ -107,7 +107,7 @@ parts = [b"\n\n\n",
          b"(scr-put 0 0 (quote (72 69 76 76 79)))\n",
          b"(scr-puta 38 14 (quote (88 89)) 1)\n",
          b"(scr-flush)\n",
-         b"(print (length scr-g))\n",
+         b"(print (bytes-length scr-gb))\n",
          b"(dump)\n"]
 out = b"".join(parts)
 raw = run(out)
@@ -120,7 +120,7 @@ checks.append(("app frame of demo screen byte-exact",
                demo_frame in text))
 checks.append(("app frame of HELLO/XY grid byte-exact",
                small_frame in text))
-checks.append(("(length scr-g) = 600", "\n600\n" in text))
+checks.append(("(bytes-length scr-gb) = 600", "\n600\n" in text))
 for bad in ("unbound variable", "heap full", "too deep",
             "arena full", "root stack full"):
     checks.append((f"no '{bad}'", bad not in text))

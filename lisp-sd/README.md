@@ -305,7 +305,7 @@ prim の束縛は世界の一部（genv に保存される）ため、古い
 30秒以上かかる（FAT 走査）ので、転送系のタイムアウトは
 長めに取ること。
 
-PROG44（計画）：版の同一性を自動化する
+PROG44：版の同一性を自動化した（実装済み）
 
 IMG_VERSION は人が宣言する番号で、実レイアウト（リンカが
 決める BSS 配置、定数、prim 表）とズレうる。上の事故は
@@ -353,6 +353,52 @@ IMG_VERSION は人が宣言する番号で、実レイアウト（リンカが
 restore 可、②NCELLS 変更で指紋が変わり旧世界が明示
 エラーで弾かれる（REPL は生存）、③1 バイト壊した世界が
 ハングせず弾かれる、④回帰 A〜D 全通過。
+
+**PROG44 実装結果（2026-11-30）**：上記の3層を実装した。
+ビルドは build_fw.sh（2段リンク：pass1 のシンボル表から
+gen_layout_id.py が指紋を生成し、pass2 で埋め込んで検証）。
+配置ピン留めは PROG43 の現行アドレスではなく、link.ld で
+0x7800 から連続した専用ブロックに置く形を選んだ（markbits
+0x7800／usedbits 0x7A00／bytes_arena 0x7C00／symtab 0x8000／
+roots 0x9000／cells 0xA000、各領域に成長余白付き。浮動 .bss
+との混在はリンク順依存で壊れやすいため）。その代わり旧世界
+（W1F／T2）は legacy となり、relocate.py（prog42／prog43
+プリセット、合成世界で検証済み）で v13 に変換して生かす。
+IMG_VERSION は 13 に上げた（ヘッダ offset 28 の意味が
+「常に0」から「指紋」に変わる形式変更のため。旧ファームが
+新世界を版番号で明示的に弾ける利点もある）。restore は
+コピー後に heap_validate（全 used セルのポインタ範囲検査）
+と prim_table_check（genv の prim 束縛を名前で照合）を通し、
+失敗時は init_env で更地に戻して REPL を生かす。mark() にも
+範囲ガードを入れた。**LAYOUT_ID 0x6c6abfde**、fw.elf text
+23,129＋bss 5,348（ヒープブロック 0x7800–0xF000 は別枠、
+スタックは 0xF000–0x10000 の 4KB を構造で確保）。BSRAM
+32/56、99.45MHz PASS。soc.bin MD5
+`f8e497a1d12546a759562878ff60d9d8`、soc_flash.bin MD5
+`06beb7deacc5523bed948ec3b7e3d681`。ホスト検証は合格条件
+①〜④＋チェックサム保存型の野性ポインタ破損（W1 事件の形）
+の拒否まで全通過（hosttest/run_prog44_check.py）、回帰
+A〜D・ブートストラップ・転送・SCR も全通過。実機確認は
+F3 と統合したビルドでまとめて行う。
+
+**焼き込み前の配置調整（2026-11-30、F3 統合時）**：F3 の
+実測でバイトアリーナ（528B）が画面グリッド（600B）＋LCD
+フォント（760B）＋SD バッファ（512B）の共存に不足したため、
+BYTES_ARENA_SIZE を 2032 に拡張し、symtab を 0x8400 へ
+ずらして吸収した。**LAYOUT_ID は 0xf00f5d90**（この版が
+初焼き込みの対象）。fw.elf text は 23,129 のまま（LCD
+ポートは soc.v 側のみ、C はアリーナ定数だけ変更）。soc.bin
+MD5 `85a5f7925f23a8e7fbd04db26728db67`、soc_flash.bin
+MD5 `0e4a89642633bdd7a13b5ebaf98a8598`。
+
+追記（2026-11-30 08:0x）：版違いの世界の restore が無言で
+-1 を返し、実機で「読み込めた」と誤認したため、版チェックにも
+`HEAPIMG: version mismatch -- ignoring image` の名前つき拒否を
+追加した（layout／checksum の拒否と同形式）。コードだけの変更で
+LAYOUT_ID は 0xf00f5d90 のまま不変、ホスト受け入れ（PROG44
+a/b/c/c2）再通過。この版が初焼き込みの対象：soc.bin MD5
+`02af9c8c15ad73ccd103184b92aec361`、soc_flash.bin MD5
+`c8e8a498ee978a2da0f6cd8a921d5446`。
 
 コンパイラ注意：RISC-V ツールチェーンは VM 入れ替えで消える。
 現在のものは `apt install gcc-riscv64-unknown-elf`（13.2.0、

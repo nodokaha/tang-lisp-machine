@@ -61,7 +61,7 @@ module top #(
     reg         sink_byte_valid;
     reg  [7:0]  sink_byte_data;
     wire        sink_load_we;
-    wire [12:0] sink_load_idx;
+    wire [17:0] sink_load_idx;
     wire [31:0] sink_load_car, sink_load_cdr;
     wire [31:0] sink_used, sink_S, sink_E, sink_C, sink_D;
     wire        sink_img_ok, sink_img_bad, sink_hdr_bad;
@@ -92,8 +92,27 @@ module top #(
         .byte_valid(boot_byte_valid), .byte_data(boot_byte_data),
         .img_ok(sink_img_ok), .img_bad(sink_img_bad),
         .hdr_bad(sink_hdr_bad),
-        .sd_sck(sd_sck), .sd_mosi(sd_mosi), .sd_miso(sd_miso),
-        .sd_cs(sd_cs)
+        .sd_sck(boot_sck), .sd_mosi(boot_mosi), .sd_miso(sd_miso),
+        .sd_cs(boot_cs)
+    );
+
+    // ---- C3c-2: CPU 用 SD SPI（ピンはブート完了後に切替） ----
+    wire        boot_sck, boot_mosi, boot_cs;
+    wire        cpu_sck, cpu_mosi;
+    wire        cpu_sd_cs_assert, cpu_sd_fast, cpu_sd_start;
+    wire [7:0]  cpu_sd_tx;
+    wire        cpu_sd_done;
+    wire [7:0]  cpu_sd_rx;
+    reg         sd_own_cpu;
+    assign sd_sck = sd_own_cpu ? cpu_sck : boot_sck;
+    assign sd_mosi = sd_own_cpu ? cpu_mosi : boot_mosi;
+    assign sd_cs = sd_own_cpu ? ~cpu_sd_cs_assert : boot_cs;
+
+    sd_spi u_sd_spi(
+        .clk(clk), .rst(rst), .start(cpu_sd_start),
+        .tx(cpu_sd_tx), .fast(cpu_sd_fast),
+        .done(cpu_sd_done), .rx(cpu_sd_rx),
+        .sck(cpu_sck), .mosi(cpu_mosi), .miso(sd_miso)
     );
 
     // ---- SDRAM コントローラ（M4） ----
@@ -121,14 +140,16 @@ module top #(
     wire        cpu_running, cpu_halted, cpu_err;
     wire [31:0] cpu_trans /* verilator public */;
     wire [31:0] cpu_faults, cpu_wb;
+    wire        cpu_load_overflow;
     wire        print_valid;
     wire [7:0]  print_char;
+    wire        cpu_in_ack;
 
     secd_cpu #(.NFRAMES(NFRAMES), .HCELLS(HCELLS)) u_cpu(
         .clk(clk), .rst(rst),
-        .load_we(sink_load_we), .load_idx({5'b0, sink_load_idx}),
+        .load_we(sink_load_we), .load_idx(sink_load_idx),
         .load_car(sink_load_car), .load_cdr(sink_load_cdr),
-        .pg_reset(sink_start), .load_busy(), .load_overflow(),
+        .pg_reset(sink_start), .load_busy(), .load_overflow(cpu_load_overflow),
         .start(cpu_start),
         .in_S(sink_S), .in_E(sink_E), .in_C(sink_C), .in_D(sink_D),
         .in_HP(sink_used[17:0]),
@@ -139,6 +160,10 @@ module top #(
         .reg_S(), .reg_E(), .reg_C(), .reg_D(),
         .print_valid(print_valid), .print_char(print_char),
         .print_ready(~tx_busy),
+        .in_valid(rx_valid), .in_data(rx_data), .in_ack(cpu_in_ack),
+        .sd_cs_assert(cpu_sd_cs_assert), .sd_fast(cpu_sd_fast),
+        .sd_start(cpu_sd_start), .sd_tx(cpu_sd_tx),
+        .sd_done(cpu_sd_done), .sd_rx(cpu_sd_rx),
         .sd_cmd_valid(sd_cmd_valid), .sd_cmd_wr(sd_cmd_wr),
         .sd_cmd_addr(sd_cmd_addr), .sd_cmd_wdata(sd_cmd_wdata),
         .sd_cmd_accept(sd_cmd_accept), .sd_cmd_done(sd_cmd_done),
@@ -241,6 +266,7 @@ module top #(
     always @(posedge clk) begin
         if (rst) begin
             tstate <= T_BOOT; midx <= 2'd0; boot_started <= 1'b0;
+            sd_own_cpu <= 1'b0;
             run_seen <= 1'b0;
             rx_read <= 1'b0; tx_send <= 1'b0; tx_data <= 8'd0;
             cpu_start <= 1'b0; boot_start <= 1'b0;
@@ -268,10 +294,20 @@ module top #(
                 sink_byte_valid <= boot_byte_valid;
                 sink_byte_data <= boot_byte_data;
                 if (boot_done_ok) begin
-                    cpu_start <= 1'b1;
-                    run_seen <= 1'b0;
-                    tstate <= T_RUN;
+                    if (cpu_load_overflow) begin
+                        // Cells were dropped during the load: never
+                        // start the CPU on a holed heap. Fall back
+                        // to UART hunting instead (2026-12-08).
+                        sd_own_cpu <= 1'b1;
+                        tstate <= T_UART;
+                    end else begin
+                        cpu_start <= 1'b1;
+                        run_seen <= 1'b0;
+                        sd_own_cpu <= 1'b1;
+                        tstate <= T_RUN;
+                    end
                 end else if (boot_done_fail) begin
+                    sd_own_cpu <= 1'b1;
                     tstate <= T_UART;
                 end
             end
@@ -298,9 +334,15 @@ module top #(
                     sink_byte_data <= rx_data;
                 end
                 if (sink_img_ok) begin
-                    cpu_start <= 1'b1;
-                    run_seen <= 1'b0;
-                    tstate <= T_RUN;
+                    if (cpu_load_overflow) begin
+                        // Same guard as the SD path: a load that
+                        // dropped cells is a failed load ('!').
+                        tstate <= T_FAIL;
+                    end else begin
+                        cpu_start <= 1'b1;
+                        run_seen <= 1'b0;
+                        tstate <= T_RUN;
+                    end
                 end else if (sink_img_bad) begin
                     tstate <= T_FAIL;
                 end else if (sink_hdr_bad) begin
@@ -319,6 +361,9 @@ module top #(
                     tx_data <= print_char;
                     tx_send <= 1'b1;
                 end
+                // C3b：実行中は UART の受信バイトを CPU の
+                // GETCHAR へ渡す（ack で保持レジスタを空ける）。
+                rx_read <= cpu_in_ack;
                 if (cpu_running) run_seen <= 1'b1;
                 if (run_seen && cpu_halted) begin
                     if (PRINT_STATS) begin

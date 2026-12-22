@@ -123,6 +123,11 @@ static int emu_xfer(int b)
     return out;
 }
 static void lisp_spi_cs(int a);
+// ---- LCD MMIO capture (host only): every byte written to the
+// F3 LCD port is logged as (dc, byte) pairs to /tmp/lcd_stream.bin
+// so run_lcd_check.py can verify init + pixels byte-for-byte.
+static FILE *lcd_fp = 0;
+static int lcd_dc = 0;
 #include <poll.h>
 static int uart_stash = -1;
 static int uart_rx_ready(void)
@@ -151,11 +156,18 @@ static int lisp_peek(unsigned addr)
     if (addr == 0x03000004u) return 0;
     if (addr == 0x03000008u) return emu_cs ? 1 : 0;
     if (addr == 0x03000000u) return emu_xfer(0xFF);
+    if (addr == 0x04000004u) return 0; // LCD status: never busy
     return 0;
 }
 static void lisp_poke(unsigned addr, unsigned v)
 {
     if (addr == 0x02000000u) { fputc((int)(v & 0xFFu), stdout); fflush(stdout); return; }
+    if (addr == 0x04000008u) { lcd_dc = (int)((v >> 1) & 1u); return; }
+    if (addr == 0x04000000u) {
+        if (!lcd_fp) lcd_fp = fopen("/tmp/lcd_stream.bin", "wb");
+        if (lcd_fp) { fputc(lcd_dc, lcd_fp); fputc((int)(v & 0xFFu), lcd_fp); fflush(lcd_fp); }
+        return;
+    }
     if (addr == 0x03000008u) { lisp_spi_cs((v & 1u) != 0); return; }
     if (addr == 0x03000000u) { emu_xfer((int)(v & 0xFFu)); return; }
 }

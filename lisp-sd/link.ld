@@ -22,7 +22,7 @@ SECTIONS {
   .heap_markbits 0x7800 : { *(.heap.markbits) } > RAM
   .heap_usedbits 0x7A00 : { *(.heap.usedbits) } > RAM
   .heap_bytes    0x7C00 : { *(.heap.bytes) } > RAM
-  .heap_symtab   0x8000 : { *(.heap.symtab) } > RAM
+  .heap_symtab   0x8400 : { *(.heap.symtab) } > RAM
   .heap_roots    0x9000 : { *(.heap.roots) } > RAM
   .heap_cells    0xA000 : { *(.heap.cells) } > RAM
   __heap_start = 0x7800;

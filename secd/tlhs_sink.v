@@ -4,9 +4,11 @@
 //
 // 使い方：start パルスで開始し、以後ヘッダのオフセット 4 から
 // のバイト列を byte_valid パルスで流す（マジック 4 バイトの
-// 照合は送り手の責任）。ヘッダ末尾で used が 0 または 8192 超
-// なら hdr_bad、ペイロード完了時にチェックサムが合えば
-// img_ok、合わなければ img_bad を 1 サイクル出す。
+// 照合は送り手の責任）。ヘッダ末尾で used が 0 または
+// HCELLS（262144）超なら hdr_bad、ペイロード完了時に
+// チェックサムが合えば img_ok、合わなければ img_bad を
+// 1 サイクル出す。（上限は M1 時代の 8192 から C3c-2 で拡張：
+//  12232 セルのチェーンイメージが hdr_bad で黙って落ちたため）
 // セルは完成するたび load_we で 1 サイクルずつ書き出す。
 // hdr_* はヘッダ解釈後に有効で、img_ok の時点で安定している。
 
@@ -19,7 +21,7 @@ module tlhs_sink(
     input  wire        byte_valid,
     input  wire [7:0]  byte_data,
     output reg         load_we,
-    output reg  [12:0] load_idx,
+    output reg  [17:0] load_idx,
     output reg  [31:0] load_car,
     output reg  [31:0] load_cdr,
     output reg  [31:0] hdr_used,
@@ -37,20 +39,21 @@ module tlhs_sink(
     reg [9:0]  hcount;            // ヘッダ内バイト位置（4..511）
     reg [31:0] cur;               // フィールド組み立て用
     reg [31:0] hdr_cksum;
-    reg [16:0] pcount;            // ペイロード内バイト位置
+    reg [20:0] pcount;            // ペイロード内バイト位置
     reg [31:0] car_acc, cksum_acc;
     reg [31:0] w_car, w_cdr;
 
-    wire last_pay = (pcount == (hdr_used[16:0] << 3) - 17'd1);
+    wire [21:0] pay_last = ({4'd0, hdr_used[17:0]} << 3) - 22'd1;
+    wire last_pay = (pcount == pay_last[20:0]);
 
     always @(posedge clk) begin
         if (rst) begin
-            state <= S_IDLE; hcount <= 10'd0; pcount <= 17'd0;
+            state <= S_IDLE; hcount <= 10'd0; pcount <= 21'd0;
             cur <= 32'd0; hdr_used <= 32'd0; hdr_S <= 32'd0;
             hdr_E <= 32'd0; hdr_C <= 32'd0; hdr_D <= 32'd0;
             hdr_cksum <= 32'd0; car_acc <= 32'd0; cksum_acc <= 32'd0;
             w_car <= 32'd0; w_cdr <= 32'd0;
-            load_we <= 1'b0; load_idx <= 13'd0;
+            load_we <= 1'b0; load_idx <= 18'd0;
             load_car <= 32'd0; load_cdr <= 32'd0;
             img_ok <= 1'b0; img_bad <= 1'b0; hdr_bad <= 1'b0;
         end else begin
@@ -58,7 +61,7 @@ module tlhs_sink(
             img_ok <= 1'b0; img_bad <= 1'b0; hdr_bad <= 1'b0;
             if (start) begin
                 state <= S_HDR; hcount <= 10'd4; cur <= 32'd0;
-                pcount <= 17'd0; cksum_acc <= 32'd0; car_acc <= 32'd0;
+                pcount <= 21'd0; cksum_acc <= 32'd0; car_acc <= 32'd0;
             end else begin
                 case (state)
                 S_IDLE: begin end
@@ -80,9 +83,9 @@ module tlhs_sink(
                             cur <= cur | ({24'd0, byte_data} << (hcount[1:0] * 8));
                         end
                         if (hcount == 10'd511) begin
-                            pcount <= 17'd0; cksum_acc <= 32'd0;
+                            pcount <= 21'd0; cksum_acc <= 32'd0;
                             car_acc <= 32'd0;
-                            if (hdr_used != 32'd0 && hdr_used <= 32'd8192)
+                            if (hdr_used != 32'd0 && hdr_used <= 32'd262144)
                                 state <= S_PAY;
                             else begin
                                 hdr_bad <= 1'b1;
@@ -111,12 +114,12 @@ module tlhs_sink(
                             default: begin end
                         endcase
                         if (pcount[2:0] != 3'd7)
-                            pcount <= pcount + 17'd1;
+                            pcount <= pcount + 21'd1;
                     end
                 end
                 S_PAYW: begin
                     load_we <= 1'b1;
-                    load_idx <= pcount[15:3];
+                    load_idx <= pcount[20:3];
                     load_car <= w_car;
                     load_cdr <= w_cdr;
                     if (last_pay) begin
@@ -124,7 +127,7 @@ module tlhs_sink(
                         else img_bad <= 1'b1;
                         state <= S_IDLE;
                     end else begin
-                        pcount <= pcount + 17'd1;
+                        pcount <= pcount + 21'd1;
                         state <= S_PAY;
                     end
                 end

@@ -1,5 +1,29 @@
 # TangLisp Companion (Android) — v0
 
+## v0.8.3 — world viewer scroll + fuller rendering (2026-11-30)
+
+清涼の指摘2点への対応：①ビューア全体がスクロールするようにした
+（ルートを ScrollView 化し、bindings の内側 ScrollView を廃止。
+詳細欄も全文がページスクロールで読める）。②値の表示が「…」に
+略されがちだったので render の上限を緩めた（budget 600→20000、
+深さ 12→32、closure 本体 16→64 形式、summarize のリストは
+5→10 要素）。versionCode 18。
+
+## v0.8.2 v13 symtab fix (2026-11-30)
+
+The v13 profile in WorldImage.kt still used symtab 0x8000 from the
+first PROG44 build, but the final firmware (LAYOUT_ID 0xf00f5d90,
+after the byte-arena expansion) moved symtab to 0x8400 (cells stay
+0xA000). The world viewer's binding display would have read v13
+worlds at the wrong base. Fix: one-line profile change
+(commit 0be1f8e), app v0.8.2 (versionCode 17). APK: manual pipeline (`build-manual.sh`,
+saved this time so the next rebuild is one command), 787,876
+bytes; dex verified against the v0.8.1 dex — the only code change
+is the v13 symtab constant 0x8000 -> 0x8400, name83 still present.
+Gradle was not used (daemon fails in this VM, as before).
+On-device check with a real v13 world is step 7 of the F3
+hardware session; v0.8.1 stays on the phone until then.
+
 ## v0.8 keyboard direct mode, screen receiver, tool launcher (2026-11-30)
 
 - **Keyboard direct mode**: a Switch under the status row. While
@@ -41,7 +65,26 @@
   Not yet run on hardware — first on-device checks: keyboard
   mode with a USB keyboard (digits at the boot menu, letters at
   the REPL), and `(scr-flush)` from SCR.LSP landing in the
-  Screen panel.
+  Screen panel. (Both since confirmed: SCR end-to-end passed
+  2026-11-30 with the launcher demo in the Screen panel.)
+
+## v0.8.1 world viewer fix (2026-11-30)
+
+The world viewer's binding display was decoding current worlds
+with stale bases: the v12 profile held 0x8450/0x6850 from an
+early v12 build -- neither PROG42 (cells 0x8AF0 / symtab
+0x6EF0, the flashed build) nor PROG43 (0x8BD0 / 0x6FD0) -- and
+PRIM_NAMES stopped at "dump", missing name83 (index 36).
+Fixes in WorldImage.kt: v12 profile corrected to PROG42's
+bases (v12 was never pinned, so one profile cannot serve both
+builds; PROG43 worlds convert to v13 with relocate.py), a v13
+profile added for PROG44's linker-pinned layout (cells 0xA000
+/ symtab 0x8000 -- permanent), and "name83" appended to
+PRIM_NAMES. APK: versionCode 16 / versionName 0.8.1, manual
+pipeline, 787,876 bytes; dex verified against the v0.8 dex
+(hash differs; the exact string "name83" is present only in
+the new dex). On-device check with a real v13 (dump) is still
+to come, together with the PROG44 hardware run.
 
 ## v0.7.3 paced input box (2026-11-27, third hardware run)
 

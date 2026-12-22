@@ -45,7 +45,12 @@
 
 module secd_pager #(
     parameter NFRAMES = 128,
-    parameter HCELLS  = 262144
+    parameter HCELLS  = 262144,
+    parameter LDEPTH  = 8         // load FIFO depth (cells);
+                                  // measured max occupancy is 2
+                                  // (2026-12-08), and depth 32 in
+                                  // registers broke placement
+                                  // (utilisation limit, 2026-12-09)
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -159,13 +164,32 @@ module secd_pager #(
 
     // ---------------- request selection (combinational) ----------------
     reg        load_phase;
-    // load buffer
-    reg        lbuf_full;
-    reg [17:0] lbuf_idx;
-    reg [31:0] lbuf_car, lbuf_cdr;
+    // Load FIFO (2026-12-08, plan A). The old 1-deep buffer only
+    // captured a cell when the engine happened to be idle, so any
+    // cell arriving during a page eviction/writeback/fill was
+    // silently dropped: an SD boot of the 102 KB compiler image
+    // lost 213 of 12,694 cells and ran a holed heap. The FIFO
+    // absorbs arrivals across engine-busy windows; a push into a
+    // full FIFO sets load_overflow, and the top level treats that
+    // as a failed load (no CPU start) instead of running garbage.
+    localparam LPW = (LDEPTH > 1) ? $clog2(LDEPTH) : 1;
+    localparam LCW = $clog2(LDEPTH + 1);
+    // mem2reg: GW5A Version A has no distributed RAM (S-SRAM 0K),
+    // so these arrays must land in registers, not RAM16SDP4 cells
+    // (same trap as secd_cpu's sup/pstk, 2026-11-29).
+    (* mem2reg *) reg [17:0] lf_idx [0:LDEPTH-1];
+    (* mem2reg *) reg [31:0] lf_car [0:LDEPTH-1];
+    (* mem2reg *) reg [31:0] lf_cdr [0:LDEPTH-1];
+    reg [LPW-1:0] lf_head, lf_tail;
+    reg [LCW-1:0] lf_cnt;
+    reg        finishing;   // run_start seen, FIFO not yet drained
+    wire [17:0] lf_hidx = lf_idx[lf_head];
+    wire [31:0] lf_hcar = lf_car[lf_head];
+    wire [31:0] lf_hcdr = lf_cdr[lf_head];
+    wire        lf_full = (lf_cnt == LDEPTH);
 
     wire        live_wr   = wr_req;
-    wire [17:0] live_idx  = load_phase ? lbuf_idx : (live_wr ? wr_idx : rd_idx);
+    wire [17:0] live_idx  = load_phase ? lf_hidx : (live_wr ? wr_idx : rd_idx);
     wire [11:0] live_page = live_idx[17:6];
 
     // TLB lookup on the live request
@@ -200,7 +224,7 @@ module secd_pager #(
 
     wire rd_pending = rd_req && !rd_ready && !load_phase;
     wire wr_pending = wr_req && !wr_ready && !load_phase;
-    wire ld_pending = load_phase && lbuf_full;
+    wire ld_pending = load_phase && (lf_cnt != 0);
 
     // ---------------- SDRAM arbiter ----------------
     // Two clients (heap engine "h", mark engine "m"); one command at a
@@ -284,6 +308,13 @@ module secd_pager #(
         E_NEWPT = 12,   // write new page's PT entry + frame metadata
         E_CLRPT = 13;   // pg_reset: clear the whole page table
     reg [3:0]  est;
+    // Load FIFO push/pop for the engine's always block. A pop
+    // happens exactly when E_IDLE latches the head entry (ld has
+    // priority there); a push is accepted when there is room, or
+    // when a pop in the same cycle frees the slot.
+    wire lf_pop    = (est == E_IDLE) && ld_pending;
+    wire lf_push   = load_we && load_phase;
+    wire lf_accept = lf_push && (!lf_full || lf_pop);
     // latched request
     reg        rq_wr, rq_load;
     reg [17:0] rq_idx;
@@ -301,7 +332,7 @@ module secd_pager #(
     reg [31:0] fill_car, fill_cdr;  // fill assembly
     reg [11:0] clr_cnt;             // PT clear counter
 
-    assign load_busy = load_phase && (lbuf_full || est != E_IDLE);
+    assign load_busy = load_phase && lf_full;
 
     // heap client SDRAM op parameters (combinational by burst context)
     wire [11:0] burst_page = (est == E_WB_OP) ? old_page : rq_page;
@@ -356,7 +387,9 @@ module secd_pager #(
         if (!rst_n) begin
             est <= E_CLRPT; clr_cnt <= 12'd0;
             srv_valid <= 1'b0; cmt_valid <= 1'b0;
-            lbuf_full <= 1'b0; load_phase <= 1'b1;
+            lf_head <= {LPW{1'b0}}; lf_tail <= {LPW{1'b0}};
+            lf_cnt <= {LCW{1'b0}}; finishing <= 1'b0;
+            load_phase <= 1'b1;
             load_overflow <= 1'b0;
             f_valid <= {NFRAMES{1'b0}}; f_dirty <= {NFRAMES{1'b0}};
             f_ref <= {NFRAMES{1'b0}};
@@ -367,7 +400,9 @@ module secd_pager #(
         end else if (pg_reset) begin
             est <= E_CLRPT; clr_cnt <= 12'd0;
             srv_valid <= 1'b0; cmt_valid <= 1'b0;
-            lbuf_full <= 1'b0; load_phase <= 1'b1;
+            lf_head <= {LPW{1'b0}}; lf_tail <= {LPW{1'b0}};
+            lf_cnt <= {LCW{1'b0}}; finishing <= 1'b0;
+            load_phase <= 1'b1;
             load_overflow <= 1'b0;
             f_valid <= {NFRAMES{1'b0}}; f_dirty <= {NFRAMES{1'b0}};
             f_ref <= {NFRAMES{1'b0}};
@@ -376,19 +411,35 @@ module secd_pager #(
             h_req_r <= 1'b0; op_issued <= 1'b0;
         end else begin
             if (run_start) begin
-                fault_count <= 32'd0; evict_count <= 32'd0; wb_count <= 32'd0;
                 srv_valid <= 1'b0; cmt_valid <= 1'b0;
-                load_phase <= 1'b0;
+                finishing <= 1'b1;
             end
-            // load buffer capture
-            if (load_we && load_phase) begin
-                if (!lbuf_full && est == E_IDLE) begin
-                    lbuf_full <= 1'b1;
-                    lbuf_idx <= load_idx; lbuf_car <= load_car; lbuf_cdr <= load_cdr;
+            // load_phase ends only after the FIFO has fully drained
+            // into frames. Client requests stay masked by load_phase
+            // until then (rd_pending/wr_pending), so the CPU simply
+            // waits on its first heap access and can never observe a
+            // partially loaded heap.
+            if (finishing && lf_cnt == 0 && est == E_IDLE) begin
+                load_phase <= 1'b0;
+                fault_count <= 32'd0; evict_count <= 32'd0;
+                wb_count <= 32'd0;
+                finishing <= 1'b0;
+            end
+            // load FIFO capture
+            if (lf_push) begin
+                if (lf_accept) begin
+                    lf_idx[lf_tail] <= load_idx;
+                    lf_car[lf_tail] <= load_car;
+                    lf_cdr[lf_tail] <= load_cdr;
+                    lf_tail <= lf_tail + 1'b1;
                 end else begin
                     load_overflow <= 1'b1;
                 end
             end
+            if (lf_accept && !lf_pop)
+                lf_cnt <= lf_cnt + 1'b1;
+            else if (lf_pop && !lf_accept)
+                lf_cnt <= lf_cnt - 1'b1;
             case (est)
               E_IDLE: begin
                   if (ld_pending || wr_pending || rd_pending) begin
@@ -397,9 +448,9 @@ module secd_pager #(
                       rq_idx  <= live_idx;
                       rq_cwe  <= ld_pending ? 1'b1 : wr_cwe;
                       rq_dwe  <= ld_pending ? 1'b1 : wr_dwe;
-                      rq_car  <= ld_pending ? lbuf_car : wr_car;
-                      rq_cdr  <= ld_pending ? lbuf_cdr : wr_cdr;
-                      if (ld_pending) lbuf_full <= 1'b0;
+                      rq_car  <= ld_pending ? lf_hcar : wr_car;
+                      rq_cdr  <= ld_pending ? lf_hcdr : wr_cdr;
+                      if (ld_pending) lf_head <= lf_head + 1'b1;
                       if (tlb_hit) begin
                           cur_frame <= tlb_hframe;
                           est <= E_EXECP;

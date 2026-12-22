@@ -177,7 +177,8 @@ module sd_boot(
 
     // ファイル流し
     reg [31:0] f_clu, f_sec, f_total, f_guard;
-    reg [16:0] strm_cnt;
+    reg [31:0] strm_cnt;  // 17bitだと128KiBで巻き戻りmagic再武装
+                          // (モニタ214,808BがSD起動不可だった、2026-12-13)
     reg        magic_ok, magic_bad, s_ok_r, s_bad_r;
 
     // "SECDIMG BIN" の名前バイト
@@ -243,7 +244,7 @@ module sd_boot(
             fsec_r <= 32'd0; fofs_r <= 9'd0; cap_lo <= 9'd0;
             cap_cnt <= 3'd0; fat_pos <= 3'd0; fat_ret <= B_IDLE;
             f_clu <= 32'd0; f_sec <= 32'd0; f_total <= 32'd0;
-            f_guard <= 32'd0; strm_cnt <= 17'd0;
+            f_guard <= 32'd0; strm_cnt <= 32'd0;
             magic_ok <= 1'b0; magic_bad <= 1'b0;
             s_ok_r <= 1'b0; s_bad_r <= 1'b0;
         end else begin
@@ -511,9 +512,9 @@ module sd_boot(
                         end
                     end
                     DEST_SINK: begin
-                        if (strm_cnt < 17'd4) begin
+                        if (strm_cnt < 32'd4) begin
                             if (e_rx == magic_ch(strm_cnt[1:0])) begin
-                                if (strm_cnt == 17'd3) begin
+                                if (strm_cnt == 32'd3) begin
                                     magic_ok <= 1'b1;
                                     sink_start <= 1'b1;
                                 end
@@ -524,7 +525,7 @@ module sd_boot(
                             byte_valid <= 1'b1;
                             byte_data <= e_rx;
                         end
-                        strm_cnt <= strm_cnt + 17'd1;
+                        strm_cnt <= strm_cnt + 32'd1;
                     end
                     endcase
                     // ---- バイト消費おわり ----
@@ -689,7 +690,7 @@ module sd_boot(
             // ---- ファイルを流す ----
             B_FSETUP: begin
                 s_ok_r <= 1'b0; s_bad_r <= 1'b0;
-                strm_cnt <= 17'd0;
+                strm_cnt <= 32'd0;
                 magic_ok <= 1'b0; magic_bad <= 1'b0;
                 f_clu <= file_clu; f_sec <= 32'd0; f_total <= 32'd0;
                 f_guard <= 32'd0;

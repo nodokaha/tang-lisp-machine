@@ -854,11 +854,69 @@ static const char *sym_name(val v) { return ((struct Sym *)(v & ~7))->name; }
 // not survive (save)/restore. 512 bytes hold one SD block -- the shape
 // future SPI-driver work in Lisp needs.
 static int is_bytes(val v) { return v != 0 && (v & 7) == 4; }
-#define BYTES_ARENA_SIZE 528 // one 512-byte block + header, 8-aligned
+#define BYTES_ARENA_SIZE 2032 // bump arena: SD block (512) + screen grid (600) + LCD font (760) coexist
 static unsigned char bytes_arena[BYTES_ARENA_SIZE] __attribute__((aligned(8), section(".heap.bytes")));
 static int bytes_used = 0;
 static int bytes_len(val v) { return *(int *)(v & ~7); }
 static unsigned char *bytes_data(val v) { return (unsigned char *)(v & ~7) + 4; }
+
+// ---------- LCD flush (F3 speed: the scr-flush pixel loop in C) ----------
+// LCD.LSP's Lisp renderer emits this exact byte stream through
+// peek/poke at ~2.5 ms per byte (full grid: 6m23s). Here the same
+// stream is produced by walking the grid and font bytes objects
+// directly; the soc.v SPI engine moves a byte in 32 clocks, so
+// the C loop is bounded by the engine (~0.1 s per full frame).
+// Mirrors (lwin)/(lr2): CASET 0..319, RASET 0..239, RAMWR, then
+// 15x40 glyphs, each glyph row doubled (8 -> 16 pixel rows),
+// pixels LSB-first, bit == attr -> bg else fg.
+#define LCD_DAT 0x04000000u
+#define LCD_STA 0x04000004u
+#define LCD_CTL 0x04000008u
+static void lcd_poke_byte(int b)
+{
+    while (lisp_peek((unsigned)LCD_STA) & 1) { }
+    lisp_poke((unsigned)LCD_DAT, (unsigned)(b & 0xFF));
+}
+static void lcd_cmd_group(int cmd, const unsigned char *data, int n)
+{
+    int i;
+    lisp_poke((unsigned)LCD_CTL, 1u);   // CS on, DC=command
+    lcd_poke_byte(cmd);
+    lisp_poke((unsigned)LCD_CTL, 3u);   // CS on, DC=data
+    for (i = 0; i < n; i++) lcd_poke_byte(data[i]);
+    lisp_poke((unsigned)LCD_CTL, 0u);   // CS off
+}
+static void lcd_flush(val gb_v, val ft_v, int fg, int bg)
+{
+    static const unsigned char caset[4] = {0, 0, 1, 63};
+    static const unsigned char raset[4] = {0, 0, 0, 239};
+    const unsigned char *gb = bytes_data(gb_v);
+    const unsigned char *ft = bytes_data(ft_v);
+    int ty, py, x, n;
+    lcd_cmd_group(42, caset, 4);
+    lcd_cmd_group(43, raset, 4);
+    lisp_poke((unsigned)LCD_CTL, 1u);
+    lcd_poke_byte(44);                  // RAMWR
+    lisp_poke((unsigned)LCD_CTL, 3u);
+    for (ty = 0; ty < 15; ty++) {
+        for (py = 0; py < 16; py++) {
+            int fr = py >> 1;
+            for (x = 0; x < 40; x++) {
+                int v = gb[ty * 40 + x];
+                int code = v & 127;
+                int attr = (v >> 7) & 1;
+                int bits = ft[(code - 32) * 8 + fr];
+                for (n = 0; n < 8; n++) {
+                    int col = (((bits >> n) & 1) == attr) ? bg : fg;
+                    lcd_poke_byte(col >> 8);
+                    lcd_poke_byte(col);
+                }
+            }
+        }
+    }
+    lisp_poke((unsigned)LCD_CTL, 0u);
+}
+
 static val make_bytes_obj(int n, int fill)
 {
     int need, i;
@@ -1179,6 +1237,7 @@ static val eval_list(val exprs, val env)
 #define PRIM_DELETE_FILE 34
 #define PRIM_DUMP 35
 #define PRIM_NAME83 36
+#define PRIM_LCD_FLUSH 37
 static val prim_load(const char *name);
 static val prim_dir(void);
 static int file_delete(const char *name);
@@ -1431,6 +1490,23 @@ static val apply_prim(int idx, val args)
     case PRIM_SPI_BYTE:
         if (!is_cons(args)) { error_("bad args"); return NIL; }
         return mk_int(lisp_spi_byte(int_val(car(args))));
+    case PRIM_LCD_FLUSH: {
+        val gb, ft;
+        if (!is_cons(args) || !is_cons(cdr(args)) ||
+            !is_cons(cdr(cdr(args))) ||
+            !is_cons(cdr(cdr(cdr(args))))) {
+            error_("lcd-flush: bad args"); return NIL;
+        }
+        gb = car(args);
+        ft = car(cdr(args));
+        if (!is_bytes(gb) || !is_bytes(ft)) {
+            error_("lcd-flush: not bytes"); return NIL;
+        }
+        lcd_flush(gb, ft,
+                  int_val(car(cdr(cdr(args)))),
+                  int_val(car(cdr(cdr(cdr(args))))));
+        return sym_t;
+    }
     case PRIM_ASH: {
         int n, k;
         if (!is_cons(args) || !is_cons(cdr(args))) { error_("bad args"); return NIL; }
@@ -2000,7 +2076,12 @@ static int heap_restore_from(unsigned cluster, unsigned size)
     if (sd_read_block(lba, blk) != 0) return -1;
     if (blk[0] != 'T' || blk[1] != 'L' || blk[2] != 'H' || blk[3] != 'P')
         return -1;
-    if (rd32(blk + 4) != IMG_VERSION) return -1;
+    if (rd32(blk + 4) != IMG_VERSION) {
+        // Named like the layout/checksum rejects below, so an old
+        // world at the REPL does not fail silently.
+        puts_("HEAPIMG: version mismatch -- ignoring image\n");
+        return -1;
+    }
     if (rd32(blk + 28) != LAYOUT_ID) {
         // A world from another layout (or a pre-PROG44 world, whose
         // offset 28 is zero) is rejected by name, never restored
@@ -2413,7 +2494,7 @@ static const char *prim_names[] = {
     "make-bytes", "bytes-ref", "bytes-set!", "bytes-length", "bytes?",
     "peek", "poke", "spi-cs", "spi-fast", "spi-byte", "ash",
     "logand", "logior", "keys", "enc", "restore", "dir", "delete-file",
-    "dump", "name83", 0
+    "dump", "name83", "lcd-flush", 0
 };
 
 static int n_prims(void)

@@ -13,10 +13,11 @@ OSS=${OSS:-$HOME/workspace/oss-cad/oss-cad-suite/bin}
 export PATH="$OSS:$PATH"
 mkdir -p build/soc
 
-yosys -p 'read_verilog secd_cpu.v secd_pager.v uart.v tlhs_sink.v sd_boot.v sdram_ctrl.v secd_top.v; synth_gowin -top top -json build/soc/soc.json'
+yosys -p 'read_verilog secd_cpu.v secd_pager.v uart.v tlhs_sink.v sd_boot.v sd_spi.v sdram_ctrl.v secd_top.v; synth_gowin -top top -json build/soc/soc.json'
 nextpnr-himbaechel --device GW5A-LV25MG121NC1 --vopt family=GW5A-25A \
   --vopt cst=secd.cst \
   --vopt i2c_as_gpio --vopt sspi_as_gpio \
+  ${SEED:+--seed $SEED} \
   --json build/soc/soc.json --write build/soc/soc_pnr.json --freq 50
 gowin_pack -d GW5A-25A \
   --cpu_as_gpio --mspi_as_gpio --sspi_as_gpio --i2c_as_gpio \

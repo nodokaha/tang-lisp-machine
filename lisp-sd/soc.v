@@ -9,8 +9,18 @@
 //                         1 = fast ~4MHz for data transfer; 50MHz input)
 // SD pins go to the Dock's right PMOD slot with a Sipeed PMOD TF-CARD v2:
 //   sd_sck=C11, sd_mosi=D11 (CMD), sd_miso=B11 (DAT0), sd_cs=G11 (DAT3)
+// LCD (F3): a second, write-only SPI master for the Muse Lab
+// PMOD-TFTLCD (ILI9341) on the Dock's middle PMOD slot J5:
+//   lcd_cs=A10, lcd_mosi=E10, lcd_sck=K5, lcd_dc=K11 (confirmed
+//   2026-11-29). MMIO 0x04000000 DATA (write starts a transfer),
+//   0x04000004 STATUS (bit0 busy), 0x04000008 CTRL (bit0 CS assert,
+//   bit1 DC: 0 = command, 1 = data). Fixed clock: half-period
+//   2 cycles -> SCK 12.5MHz (the rate the panel was proven at).
+// The firmware does not know this port exists; LCD.LSP drives it
+// with peek/poke, so the C side (and the world layout) is untouched.
 module top(input clk, output uart_tx, input uart_rx, output led,
-           output sd_sck, output sd_mosi, input sd_miso, output sd_cs);
+           output sd_sck, output sd_mosi, input sd_miso, output sd_cs,
+           output lcd_sck, output lcd_mosi, output lcd_cs, output lcd_dc);
   // ---- power-on reset ----
   reg [15:0] rst_cnt = 0;
   reg resetn = 0;
@@ -34,8 +44,9 @@ module top(input clk, output uart_tx, input uart_rx, output led,
   wire ram_sel  = (mem_addr < 32'h0001_0000);
   wire uart_sel = (mem_addr >= 32'h0200_0000) && (mem_addr < 32'h0201_0000);
   wire spi_sel  = (mem_addr >= 32'h0300_0000) && (mem_addr < 32'h0301_0000);
+  wire lcd_sel  = (mem_addr >= 32'h0400_0000) && (mem_addr < 32'h0401_0000);
   always @(posedge clk)
-    mem_ready_r <= mem_valid && !mem_ready_r && (ram_sel || uart_sel || spi_sel);
+    mem_ready_r <= mem_valid && !mem_ready_r && (ram_sel || uart_sel || spi_sel || lcd_sel);
   assign mem_ready = mem_ready_r;
   wire bus_fire = mem_valid && !mem_ready_r;
 
@@ -97,7 +108,8 @@ module top(input clk, output uart_tx, input uart_rx, output led,
 
   wire [31:0] uart_rdata = (mem_addr[3:2] == 2'd0) ? {24'b0, rx_byte}
                                                    : {30'b0, tx_busy, rx_ready};
-  assign mem_rdata = ram_sel ? ram_rdata : spi_sel ? spi_rdata : uart_rdata;
+  assign mem_rdata = ram_sel ? ram_rdata : spi_sel ? spi_rdata :
+                     lcd_sel ? lcd_rdata : uart_rdata;
   assign uart_tx = tx_busy ? tx_frame[tx_idx] : 1'b1;
 
   always @(posedge clk) begin
@@ -201,6 +213,54 @@ module top(input clk, output uart_tx, input uart_rx, output led,
           end
         end
       end else spi_phase <= spi_phase + 1'b1;
+    end
+  end
+
+  // ---- LCD SPI master (write-only, mode 0, MSB first) ----
+  reg        lspi_busy = 0;
+  reg        lspi_sck = 0;
+  reg [7:0]  lspi_tx = 0;
+  reg [2:0]  lspi_bits = 0;
+  reg        lspi_phase = 0;
+  reg        lspi_cs_assert = 0;
+  reg        lspi_dc = 0;
+
+  assign lcd_sck  = lspi_sck;
+  assign lcd_mosi = lspi_tx[7];
+  assign lcd_cs   = ~lspi_cs_assert;
+  assign lcd_dc   = lspi_dc;
+
+  wire [31:0] lcd_rdata = (mem_addr[3:2] == 2'd1) ? {31'b0, lspi_busy}
+                                                  : 32'hFFFF_FFFF;
+
+  always @(posedge clk) begin
+    if (bus_fire && lcd_sel && mem_wstrb != 4'b0) begin
+      if (mem_addr[3:2] == 2'd0 && !lspi_busy) begin
+        lspi_tx <= mem_wdata[7:0];
+        lspi_bits <= 0;
+        lspi_phase <= 0;
+        lspi_sck <= 0;
+        lspi_busy <= 1;
+      end else if (mem_addr[3:2] == 2'd2) begin
+        lspi_cs_assert <= mem_wdata[0];
+        lspi_dc <= mem_wdata[1];
+      end
+    end
+    if (lspi_busy) begin
+      if (lspi_phase) begin
+        lspi_phase <= 0;
+        if (!lspi_sck) begin
+          lspi_sck <= 1;
+        end else begin
+          lspi_sck <= 0;
+          if (lspi_bits == 3'd7) begin
+            lspi_busy <= 0;
+          end else begin
+            lspi_bits <= lspi_bits + 1'b1;
+            lspi_tx <= {lspi_tx[6:0], 1'b1};
+          end
+        end
+      end else lspi_phase <= 1;
     end
   end
 

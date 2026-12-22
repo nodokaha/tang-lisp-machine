@@ -18,7 +18,8 @@ OPCODES = {'LD': 0, 'LDC': 1, 'LDF': 2, 'AP': 3, 'TAP': 4, 'RTN': 5,
            'TRAP': 11, 'CONS': 12, 'CAR': 13, 'CDR': 14, 'PRIM': 15,
            'PRINT': 16, 'STOP': 17, 'CC': 18}
 PRIMIDS = {'ADD': 0, 'SUB': 1, 'MUL': 2, 'DIV': 3, 'EQ': 4, 'LT': 5,
-           'ATOM': 6, 'NULL?': 7, 'SETCAR': 8}
+           'ATOM': 6, 'NULL?': 7, 'SETCAR': 8, 'GETCHAR': 9,
+           'PUTCHAR': 10, 'SDCS': 11, 'SDFAST': 12, 'SDBYTE': 13}
 NOARG = {'AP', 'TAP', 'RTN', 'JOIN', 'DUM', 'RAP', 'TRAP', 'CONS',
          'CAR', 'CDR', 'STOP', 'PRINT'}
 
