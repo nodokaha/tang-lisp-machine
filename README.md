@@ -1,6 +1,8 @@
 # Tang Primer 25K で作る LISP マシン
 
-スマホ 1 台と FPGA ボード 1 枚で、自作 JTAG ドライバ → PicoRV32 ソフトコア SoC → 小さい Lisp インタプリタ「TangLisp」を積み上げ、さらに Lisp の評価そのものを回路にした専用マシン「SECD マシン」まで作ったプロジェクト。Qiita 連載のコード置き場で、記事の回ごとにここへ材料が増えていく。
+Tang Primer 25K（FPGA ボード）で動く Lisp マシンのコード一式。自作 JTAG ドライバ、PicoRV32 ソフトコア SoC、小さい Lisp インタプリタ「TangLisp」、Lisp の評価そのものを回路にした専用マシン「SECD マシン」を含む。
+
+使うには Tang Primer 25K と Dock、書き込みとコンソール用の Android スマホ（Termux）が要る。まず第1回の記事と `lisp-sd/README.md`（TangLisp のビルドと仕様）を読む。SECD マシンを触る場合は `secd/RESULTS.md` と `LISP-CPU-*.md` を読む。
 
 - ボード：Tang Primer 25K（Gowin GW5A-LV25MG121、Device Version A）＋ Dock
 - 開発マシン：Android スマホの Termux（書き込み・コンソールも全部スマホ）
@@ -34,7 +36,7 @@
   - `run-*.sh`：termux-usb 用ラッパー
 - `android-app/` — TangLisp 相棒アプリ（USB シリアル経由でプログラム送信、画面フレーム受信表示、キーボード直接入力、ツールランチャ）
 - `hw-tests/` — 部品単体の実機テスト（SDRAM 全域テスト、LCD 点灯・文字グリッド描画）
-- `top.v`〜`top5.v`、`tang*.cst` — 初期実験（LED 点灯確認、UART ストリーマ）
+- `top.v`〜`top5.v`、`tang*.cst` — LED 点灯確認と UART ストリーマの小さい設計
 - `fs2bin.py` — `.fs` → バイナリ変換（SRAM 書き込み用：コメント行除去＋全バイト bit 反転）
 - `fs2flash.py` — `.fs` → フラッシュ焼き用イメージ変換（生パッキング、反転なし）
 - `LISP-MACHINE.md` — TangLisp 側の設計検討メモ
@@ -42,21 +44,21 @@
 - `LISP-CPU-*.md` — SECD マシンの設計メモ群（仕様・ページング・型・所有権・継続性・保証）
 - `SCREEN-PROTOCOL.md` — 画面フレームプロトコル（40×15 文字グリッド）
 - `articles/` — Qiita 原稿の置き場
-- `rp2040/` — MacroPad RP2040 への移植検討（棚上げ中。`rp2040/DETOUR.md` 参照）
+- `rp2040/` — MacroPad RP2040 への移植検討メモ（`rp2040/DETOUR.md` 参照）
 
-## TangLisp の現在地（要約）
+## TangLisp の仕様（要約）
 
 - 値のタグ付けは SECD マシンと互換（31bit fixnum 即値、nil＝空リストで唯一の偽、cons、シンボル、クロージャ）
 - 特殊形式：`quote` `if` `lambda` `define`（関数糖衣・自己再帰可）`let` `begin` `set!`。末尾再帰最適化あり
-- SD 上の世界（ヒープイメージ）を保存／復元でき、電源を入れるだけで昨日の続きから始められる。世界ファイルにはレイアウト指紋が入り、ファーム側の配置と合わない世界は復元を拒否する（PROG44）
-- 数値などの変わりやすい仕様は `lisp-sd/README.md` を正本とする（この README には固定値を写さない）
+- SD 上の世界（ヒープイメージ）を保存／復元でき、電源を入れるだけで保存した世界から再開できる。世界ファイルにはレイアウト指紋が入り、ファーム側の配置と合わない世界は復元を拒否する（PROG44）
+- 数値などの仕様は `lisp-sd/README.md` を正本とする
 
 ## ビルドと書き込み（概要）
 
 - ツールチェーン：OSS CAD Suite（yosys `synth_gowin` → nextpnr-himbaechel `--device GW5A-LV25MG121NC1 --vopt family=GW5A-25A` → gowin_pack）。**デュアルパーパスピンの解放フラグが必須**：nextpnr に `--vopt i2c_as_gpio --vopt sspi_as_gpio`、gowin_pack に `--cpu_as_gpio --mspi_as_gpio --sspi_as_gpio --i2c_as_gpio --ready_as_gpio --done_as_gpio --reconfign_as_gpio`（`--jtag_as_gpio` は書き込み経路が死ぬので付けない）。片方だけだと SDRAM の DQ12（ボール B2、I2C の SDA 兼用）が常時 1 を読む
 - ファームは RISC-V gcc（`-march=rv32i -mabi=ilp32 -fno-builtin`）
 - 書き込みは 2 経路：SRAM 書き込み（電源を入れ直すと戻る、実験用）と、コンフィグフラッシュ焼き（TangLisp の常用形。電源だけで起動する）
-- デバッガ（BL616）の癖 3 点（入力経路の固着→USB リセット、IR の 1 ビットずれ→命令を <<1、UART は DTR を立てないと流れない）は第1回の記事に詳しく書いた
+- デバッガ（BL616）の癖 3 点（入力経路の固着→USB リセット、IR の 1 ビットずれ→命令を <<1、UART は DTR を立てないと流れない）は第1回の記事に詳しい
 
 ## ライセンス
 
