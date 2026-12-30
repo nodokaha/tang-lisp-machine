@@ -219,6 +219,43 @@ def main():
           'PROG pattern A:', p4_ct == rbc.PAT_A)
     ok = ok and ok4
 
+    # --- session 5: OS commands help/cp/mv/cat ---
+    inp5 = ('(help)\n(cp fib bak)\n(run bak)\n(mv bak bak2)\n'
+            '(run bak)\n(run bak2)\n(cat nope)\n(cp fib secdimg)\n'
+            '*eof*\n')
+    m5, after5 = run_monitor(card, inp5)
+    out5 = bytes(m5.out_chars).decode('latin1')
+    want5 = ('mon> ls run save rm cat cp mv free eval help\n'
+             'mon> OK\nmon> 55\nmon> OK\nmon> ERR\nmon> 55\n'
+             'mon> ERR\nmon> ERR\nmon> ')
+    ok5 = out5 == want5
+    print('session5 os commands:', ok5)
+    if not ok5:
+        print(' got:', repr(out5))
+    ok = ok and ok5
+
+    # --- session 6: (eval FORM...) comp->iv-run ---
+    inp6 = ('(eval (+ 1 2))\n'
+            '(eval ((lambda (x) (* x x)) 7))\n'
+            '(eval (define (sq x) (* x x)) (sq 9))\n'
+            '(eval (cons 1 (cons 2 (quote ()))) )\n'
+            '(eval (if (< 1 2) 10 20))\n'
+            '(eval nosuchvar)\n'
+            '(eval)\n'
+            '(run fib)\n'
+            '*eof*\n')
+    m6, after6 = run_monitor(card, inp6)
+    out6 = bytes(m6.out_chars).decode('latin1')
+    want6 = ('mon> 3\nmon> 49\nmon> 81\nmon> (1 2)\n'
+             'mon> 10\nmon> ERR\nmon> ERR\nmon> 55\nmon> ')
+    ok6 = out6 == want6
+    print('session6 eval:', ok6,
+          'transitions:', sum(m6.counts.values()))
+    if not ok6:
+        print(' got:', repr(out6))
+        print(' want:', repr(want6))
+    ok = ok and ok6
+
     print('MONITOR:', 'ALL PASS' if ok else 'FAIL')
     return 0 if ok else 1
 

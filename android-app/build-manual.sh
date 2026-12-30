@@ -22,7 +22,7 @@ sed 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|<ma
 $BT/aapt2 compile --dir app/src/main/res -o "$OUT/res.zip"
 $BT/aapt2 link -o "$OUT/app-unsigned.apk" -I "$AJ" --manifest "$OUT/AndroidManifest.xml" \
     --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 18 --version-name 0.8.3 "$OUT/res.zip"
+    --version-code 19 --version-name 0.9.0 "$OUT/res.zip"
 
 RJAVA=$(find "$OUT/gen" -name R.java)
 $HOME/workspace/kotlinc/bin/kotlinc \
@@ -49,5 +49,5 @@ $BT/apksigner sign --ks $HOME/.android/debug.keystore \
 $BT/apksigner verify "$OUT/app-debug.apk"
 mkdir -p app/build/outputs/apk/debug
 cp "$OUT/app-debug.apk" app/build/outputs/apk/debug/app-debug.apk
-cp "$OUT/app-debug.apk" TangLisp-0.8.3.apk
-ls -l TangLisp-0.8.3.apk
+cp "$OUT/app-debug.apk" TangLisp-0.9.0.apk
+ls -l TangLisp-0.9.0.apk

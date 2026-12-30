@@ -72,11 +72,18 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
     private lateinit var screenText: TextView
     @Volatile private var keyboardMode = false
 
-    private enum class Tool { CONSOLE, SCREEN, SEND_FILE, SEND_TEXT, FLASH, WORLD }
+    private enum class Tool { CONSOLE, SCREEN, SEND_FILE, SEND_TEXT, FLASH, WORLD, MONITOR }
 
     private var currentTool = Tool.CONSOLE
     private val toolButtons = mutableMapOf<Tool, Button>()
     private val toolPanels = mutableMapOf<Tool, android.view.View>()
+
+    // ---- v0.9: SECD monitor panel ----
+    private lateinit var monNameField: EditText
+    private lateinit var monDstField: EditText
+    private lateinit var monBodyField: EditText
+    @Volatile private var saveEchoActive = false
+    private val echoRx = ArrayDeque<Byte>()
 
     // Screen model: the last complete frame, as chars + reversed
     // flags. Bytes of a partial frame wait in scrBuf (see
@@ -300,6 +307,30 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         }
         renderScreen()
 
+        // ---- v0.9 wiring: SECD monitor panel ----
+        monNameField = findViewById(R.id.monNameField)
+        monDstField = findViewById(R.id.monDstField)
+        monBodyField = findViewById(R.id.monBodyField)
+        findViewById<Button>(R.id.monLsButton).setOnClickListener { monCommand("(ls)") }
+        findViewById<Button>(R.id.monFreeButton).setOnClickListener { monCommand("(free)") }
+        findViewById<Button>(R.id.monHelpButton).setOnClickListener { monCommand("(help)") }
+        findViewById<Button>(R.id.monRunButton).setOnClickListener {
+            monNameCommand("run")
+        }
+        findViewById<Button>(R.id.monCatButton).setOnClickListener {
+            monNameCommand("cat")
+        }
+        findViewById<Button>(R.id.monRmButton).setOnClickListener {
+            monNameCommand("rm")
+        }
+        findViewById<Button>(R.id.monCpButton).setOnClickListener {
+            monPairCommand("cp")
+        }
+        findViewById<Button>(R.id.monMvButton).setOnClickListener {
+            monPairCommand("mv")
+        }
+        findViewById<Button>(R.id.monSaveButton).setOnClickListener { startMonitorSave() }
+
         // ---- v0.8 wiring: Flipper-style tool launcher ----
         toolButtons[Tool.CONSOLE] = findViewById(R.id.toolConsole)
         toolButtons[Tool.SCREEN] = findViewById(R.id.toolScreen)
@@ -307,12 +338,14 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         toolButtons[Tool.SEND_TEXT] = findViewById(R.id.toolSendText)
         toolButtons[Tool.FLASH] = findViewById(R.id.toolFlash)
         toolButtons[Tool.WORLD] = findViewById(R.id.toolWorld)
+        toolButtons[Tool.MONITOR] = findViewById(R.id.toolMonitor)
         toolPanels[Tool.CONSOLE] = findViewById(R.id.panelConsole)
         toolPanels[Tool.SCREEN] = findViewById(R.id.panelScreen)
         toolPanels[Tool.SEND_FILE] = findViewById(R.id.panelSendFile)
         toolPanels[Tool.SEND_TEXT] = findViewById(R.id.panelSendText)
         toolPanels[Tool.FLASH] = findViewById(R.id.panelFlash)
         toolPanels[Tool.WORLD] = findViewById(R.id.panelWorld)
+        toolPanels[Tool.MONITOR] = findViewById(R.id.panelMonitor)
         for ((tool, button) in toolButtons) {
             button.setOnClickListener { selectTool(tool) }
         }
@@ -577,6 +610,8 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         sendState = SendFlow.IDLE
         sendTimeout?.let { uiHandler.removeCallbacks(it) }
         textState = TextFlow.IDLE
+        saveEchoActive = false
+        synchronized(echoRx) { echoRx.clear() }
         textSendingLine = false
         textTimeout?.let { uiHandler.removeCallbacks(it) }
         ioManager?.stop()
@@ -594,6 +629,13 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
             // Screen frames are lifted out of the stream first;
             // everything else reaches the console unchanged.
             val rest = extractScreenFrames(data)
+            if (saveEchoActive) {
+                synchronized(echoRx) {
+                    rest.forEach { echoRx.addLast(it) }
+                    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+                    (echoRx as Object).notifyAll()
+                }
+            }
             if (rest.isEmpty()) return
             val text = String(rest, Charsets.UTF_8)
             runOnUiThread { appendConsole(text) }
@@ -878,6 +920,8 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
 
     private fun failText(msg: String) {
         textState = TextFlow.IDLE
+        saveEchoActive = false
+        synchronized(echoRx) { echoRx.clear() }
         textSendingLine = false
         textTimeout?.let { uiHandler.removeCallbacks(it) }
         runOnUiThread {
@@ -997,6 +1041,132 @@ class MainActivity : Activity(), SerialInputOutputManager.Listener {
         } catch (e: IOException) {
             setStatus("Write failed: ${e.message}")
             false
+        }
+    }
+
+    // ---- v0.9: SECD monitor commands ----
+    //
+    // The resident monitor takes one parenthesised command per
+    // line: (ls) (run NAME) (save NAME) (rm NAME) (cat NAME)
+    // (cp SRC DST) (mv SRC DST) (free) (help). Simple commands go
+    // through the same pacer as hand-typed input. For (save NAME)
+    // the monitor echoes every character while collecting the
+    // program body (echo flow control), so the body is sent one
+    // character at a time, waiting for its echo; if an echo does
+    // not come back in time the rest falls back to plain pacing.
+
+    private fun monCommand(cmd: String) {
+        if (port == null) {
+            setStatus("Not connected")
+            return
+        }
+        writePaced((cmd + "\n").toByteArray())
+    }
+
+    private fun monNameCommand(verb: String) {
+        val name = monNameField.text.toString().trim()
+        if (name.isEmpty()) {
+            setStatus("Enter a name first")
+            return
+        }
+        monCommand("($verb $name)")
+    }
+
+    private fun monPairCommand(verb: String) {
+        val src = monNameField.text.toString().trim()
+        val dst = monDstField.text.toString().trim()
+        if (src.isEmpty() || dst.isEmpty()) {
+            setStatus("Enter source and destination names")
+            return
+        }
+        monCommand("($verb $src $dst)")
+    }
+
+    private fun startMonitorSave() {
+        if (port == null) {
+            setStatus("Not connected")
+            return
+        }
+        if (saveEchoActive || sendState != SendFlow.IDLE ||
+            textState != TextFlow.IDLE || captureState != Capture.IDLE
+        ) {
+            setStatus("Another transfer is running")
+            return
+        }
+        val name = monNameField.text.toString().trim()
+        val body = monBodyField.text.toString()
+        if (name.isEmpty()) {
+            setStatus("Enter a name first")
+            return
+        }
+        if (body.isBlank()) {
+            setStatus("Enter a program body first")
+            return
+        }
+        val payload = (body + "\n*eof*\n").toByteArray(Charsets.UTF_8)
+        appendConsole("\n[monitor save $name: ${payload.size} bytes, echo flow control]\n")
+        setStatus("Saving $name to monitor...")
+        saveEchoActive = true
+        synchronized(echoRx) { echoRx.clear() }
+        Thread {
+            // The command line itself is not echoed (echo starts
+            // when body collection begins), so pace it plainly and
+            // give the monitor a moment to enter collect mode.
+            for (b in "(save $name)\n".toByteArray()) {
+                if (!writeBytes(byteArrayOf(b))) break
+                Thread.sleep(TEXT_CHUNK_MS)
+            }
+            Thread.sleep(700)
+            var i = 0
+            var fellBack = false
+            while (i < payload.size && saveEchoActive) {
+                val b = payload[i]
+                if (!writeBytes(byteArrayOf(b))) break
+                if (waitEcho(b, 5_000)) {
+                    i++
+                } else {
+                    fellBack = true
+                    break
+                }
+            }
+            val sent = i
+            saveEchoActive = false
+            if (fellBack && sent < payload.size) {
+                writePaced(payload.copyOfRange(sent, payload.size))
+                runOnUiThread {
+                    appendConsole(
+                        "[monitor save: echo timed out at $sent/${payload.size}, " +
+                            "rest sent paced]\n"
+                    )
+                    setStatus("Save echo timed out; sent rest paced")
+                }
+            } else if (sent >= payload.size) {
+                runOnUiThread {
+                    appendConsole("[monitor save sent: $name, waiting for size reply]\n")
+                    setStatus("Save sent: $name")
+                }
+            }
+        }.start()
+    }
+
+    // Wait until the monitor echoes byte b back. Other bytes
+    // (prompt leftovers) are discarded. Returns false on timeout.
+    private fun waitEcho(b: Byte, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        synchronized(echoRx) {
+            while (true) {
+                while (echoRx.isNotEmpty()) {
+                    if (echoRx.removeFirst() == b) return true
+                }
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0 || !saveEchoActive) return false
+                try {
+                    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+                    (echoRx as Object).wait(left)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+            }
         }
     }
 

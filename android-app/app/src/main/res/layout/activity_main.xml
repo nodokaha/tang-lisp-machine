@@ -113,6 +113,16 @@
                 android:text="Flash" />
 
             <Button
+                android:id="@+id/toolMonitor"
+                style="?android:attr/buttonStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="@color/key_bg"
+                android:textColor="@color/text_cream"
+                android:text="Monitor" />
+
+            <Button
                 android:id="@+id/toolWorld"
                 style="?android:attr/buttonStyleSmall"
                 android:layout_width="wrap_content"
@@ -388,6 +398,106 @@
                 android:textColor="@color/text_cream"
                 android:text="World" />
         </LinearLayout>
+
+        <!-- Monitor panel (v0.9): SECD resident monitor commands.
+             Replies appear in the Console panel. -->
+        <ScrollView
+            android:id="@+id/panelMonitor"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="SECD resident monitor. Replies appear in the Console panel."
+                    android:textColor="@color/text_muted"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="8dp">
+
+                    <Button android:id="@+id/monLsButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="ls" />
+                    <Button android:id="@+id/monFreeButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="free" />
+                    <Button android:id="@+id/monHelpButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="help" />
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/monNameField"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:hint="name (e.g. fib)"
+                    android:textColor="@color/text_cream"
+                    android:textColorHint="@color/text_muted"
+                    android:backgroundTint="@color/accent"
+                    android:inputType="text"
+                    android:importantForAutofill="no" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <Button android:id="@+id/monRunButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/accent" android:textColor="@color/accent_text" android:text="run" />
+                    <Button android:id="@+id/monCatButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="cat" />
+                    <Button android:id="@+id/monRmButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="rm" />
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/monDstField"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:hint="destination name (cp / mv)"
+                    android:textColor="@color/text_cream"
+                    android:textColorHint="@color/text_muted"
+                    android:backgroundTint="@color/accent"
+                    android:inputType="text"
+                    android:importantForAutofill="no" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <Button android:id="@+id/monCpButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="cp" />
+                    <Button android:id="@+id/monMvButton" style="?android:attr/buttonStyleSmall" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:backgroundTint="@color/key_bg" android:textColor="@color/text_cream" android:text="mv" />
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/monBodyField"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:minLines="6"
+                    android:gravity="top"
+                    android:hint="(define (fib n) ...)"
+                    android:fontFamily="monospace"
+                    android:textColor="@color/text_cream"
+                    android:textColorHint="@color/text_muted"
+                    android:backgroundTint="@color/accent"
+                    android:inputType="textMultiLine"
+                    android:importantForAutofill="no" />
+
+                <Button
+                    android:id="@+id/monSaveButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="@color/accent"
+                    android:textColor="@color/accent_text"
+                    android:text="Save (echo flow control)" />
+            </LinearLayout>
+        </ScrollView>
     </FrameLayout>
 
 </LinearLayout>

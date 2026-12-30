@@ -1,5 +1,18 @@
 # TangLisp Companion (Android) — v0
 
+## v0.9.0 — SECD monitor panel (2026-12-26)
+
+SECD機の常駐モニタ用に「Monitor」ツールを追加。ls / free / help
+ボタン、名前欄＋run / cat / rm、宛先欄＋cp / mv、そして名前欄＋
+複数行のプログラム本文＋Saveボタン。Saveは `(save NAME)` の後に
+本文＋`*eof*` をエコー待ち送信する（モニタが収集中に受信文字を
+エコーするので、1文字送ってエコーを待つ。5秒返らなければ残りを
+通常ペーシングで送り、ステータスに表示）。応答はConsoleパネルに
+出る。versionCode 19。APK: manual pipeline、791,972 bytes、
+MD5 fc9580c163d37aae0d7bb92ea60a775b。dexに monitor save 系文字列
+あり、aapt2 badging で versionCode 19 / 0.9.0 確認。実機確認は
+未実施（新モニタのカード反映待ち）。
+
 ## v0.8.3 — world viewer scroll + fuller rendering (2026-11-30)
 
 清涼の指摘2点への対応：①ビューア全体がスクロールするようにした

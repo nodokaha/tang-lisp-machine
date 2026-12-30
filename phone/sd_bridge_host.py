@@ -50,8 +50,15 @@ class Bridge:
             time.sleep(0.002)
 
     def ping(self):
-        self._write(b"P")
-        return self._read(1) == b"p"
+        time.sleep(2)
+        for _ in range(5):
+            self._write(b"P")
+            try:
+                if self._read(1, 3.0) == b"p":
+                    return True
+            except TimeoutError:
+                pass
+        return False
 
     def init(self):
         self._write(b"I")

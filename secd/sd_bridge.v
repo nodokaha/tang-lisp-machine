@@ -62,9 +62,11 @@ module top(
                S_RD_CMD=7, S_RD_WAIT=8, S_RD_DATA=9, S_RD_CRC=10,
                S_WR_CMD=11, S_WR_DATA=12, S_WR_RESP=13, S_WR_BUSY=14,
                S_TXBUF=15, S_REPLY=16, S_XCHG=17, S_CMDSEQ=18,
-               S_INIT41A=19, S_TXK=20;
+               S_INIT41A=19, S_TXK=20, S_GAP=21;
     reg [4:0] state;
     reg [4:0] after_xchg;
+    reg gap;
+    reg [4:0] cmd_after;
     reg [3:0] seq_i;
     reg [7:0] seq_cmd;
     reg [31:0] seq_arg;
@@ -92,8 +94,20 @@ module top(
         input [4:0] nxt;
         begin
             seq_cmd <= c; seq_arg <= a; seq_crc <= crc;
-            seq_i <= 0;
-            after_xchg <= nxt;
+            seq_i <= 0; gap <= 0; cs_r <= 1;
+            cmd_after <= nxt;
+            state <= S_CMDSEQ;
+        end
+    endtask
+    task cmdseqg;
+        input [7:0] c;
+        input [31:0] a;
+        input [7:0] crc;
+        input [4:0] nxt;
+        begin
+            seq_cmd <= c; seq_arg <= a; seq_crc <= crc;
+            seq_i <= 0; gap <= 1; cs_r <= 1;
+            cmd_after <= nxt;
             state <= S_CMDSEQ;
         end
     endtask
@@ -116,7 +130,7 @@ module top(
                     if (rx_data == "P") begin
                         tx_data <= "p"; state <= S_REPLY;
                     end else if (rx_data == "I") begin
-                        cs_r <= 0; sd_fast <= 0; tries <= 0;
+                        cs_r <= 0; sd_fast <= 1; tries <= 0;
                         state <= S_INIT0;
                     end else if (rx_data == "R" || rx_data == "W") begin
                         state <= S_LBA;
@@ -132,7 +146,7 @@ module top(
                         idx <= 0;
                         if (cmd == "W") state <= S_WDATA;
                         else begin
-                            cs_r <= 1;
+                            cs_r <= 1; tries <= 0;
                             cmdseq(17, {lba[23:0], rx_data}, 8'hFF,
                                    S_RD_CMD);
                         end
@@ -146,7 +160,7 @@ module top(
                     idx <= idx + 1'b1;
                     if (idx == 511) begin
                         idx <= 0;
-                        cs_r <= 1;
+                        cs_r <= 1; tries <= 0;
                         cmdseq(24, lba, 8'hFF, S_WR_CMD);
                     end
                 end
@@ -210,7 +224,7 @@ module top(
             end
             S_RD_WAIT: begin
                 if (resp == 8'hFE) begin
-                    idx <= 0; state <= S_RD_DATA;
+                    idx <= 0; tries <= 0; state <= S_RD_DATA;
                 end else if (tries < 10000) begin
                     tries <= tries + 1'b1;
                     xchg(8'hFF, S_RD_WAIT);
@@ -253,6 +267,7 @@ module top(
             // ---- 書き ----
             S_WR_CMD: begin
                 if (resp == 8'h00) begin
+                    tries <= 0;
                     idx <= 0;
                     xchg(8'hFE, S_WR_DATA);
                 end else if (tries < 100) begin
@@ -297,6 +312,8 @@ module top(
                 end
             end
             // ---- 共通 ----
+            S_GAP: state <= cmd_after;
+            S_GAP: state <= cmd_after;
             S_REPLY: begin
                 if (!tx_busy && !tx_send) begin
                     tx_send <= 1;
@@ -322,12 +339,13 @@ module top(
                 end else if (seq_i == 6) begin
                     seq_i <= 7; xchg(seq_crc, S_CMDSEQ);
                 end else if (resp[7] == 0) begin
-                    state <= after_xchg;
+                    if (gap) begin cs_r <= 0; xchg(8'hFF, S_GAP); end
+                    else state <= cmd_after;
                 end else if (seq_i < 15) begin
                     seq_i <= seq_i + 1'b1;
                     xchg(8'hFF, S_CMDSEQ);
                 end else begin
-                    state <= after_xchg;
+                    state <= cmd_after;
                 end
             end
             default: state <= S_IDLE;
